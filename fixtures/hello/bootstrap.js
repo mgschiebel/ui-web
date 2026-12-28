@@ -34,7 +34,19 @@ const FK = [
   63246,
   63247,
 ]
-const keyCode = ev => KEYS[ev.key] ?? (FK[/^F(\d+)$/.exec(ev.key)?.[1] - 1] ?? 0) ?? (ev.key.length === 1 ? ev.key.toLowerCase().codePointAt(0) : 0)
+// Named key or F-key code; printable keys keep their produced scalar. A single
+// expression chained with ?? collapsed to 0 for every printable key, so the branches
+// are spelled out.
+export const keyCode = ev => {
+  if (KEYS[ev.key] != null) return KEYS[ev.key]
+  const f = /^F(\d{1,2})$/.exec(ev.key)
+  if (f) return FK[Number(f[1]) - 1] ?? 0
+  if (ev.key.length === 1) return ev.key.codePointAt(0)
+  return 0
+}
+// Produced text: one scalar, not a Cmd/Ctrl chord. AltGr sets ctrlKey on Windows and
+// altKey elsewhere, so it still types (ev.key already holds the produced character).
+export const isText = ev => ev.key.length === 1 && !ev.metaKey && (!ev.ctrlKey || ev.getModifierState?.('AltGraph') === true)
 // HostEvent.mods bits: 0 cmd, 1 shift, 2 option, 3 ctrl. Linux and Windows map Ctrl to
 // Cmd and Super to Ctrl (see ui.engine.mac_mods), macOS keeps both native.
 const MODS_MAC = ev => (ev.metaKey ? 1 : 0) | (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.ctrlKey ? 8 : 0)
@@ -185,13 +197,13 @@ export async function start(opts) {
   canvas.addEventListener('pointercancel', ev => { if (!dragging) return; dragging = false; send(EV_UP, mods(ev), px(ev), py(ev)) })
   canvas.addEventListener('pointerleave', ev => { if (!dragging) send(EV_MOVE, 0, -1, -1) })
   canvas.addEventListener('wheel', ev => { ev.preventDefault(); send(EV_SCROLL, (ev.deltaMode === 0 ? WHEEL_PRECISE : 0) | mods(ev), Math.round(ev.deltaX * FIXED), Math.round(ev.deltaY * FIXED)) }, { passive: false })
-  const isText = ev => ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey
   const onKey = down => ev => {
     const code = keyCode(ev)
     if (!code) return
     // A produced character goes out as EV_TEXT (b = scalar), which types into a focused field;
     // named keys and modifier chords go out as EV_KEY (a = mac_key code).
-    if (isText(ev)) { ev.preventDefault(); send(EV_TEXT, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), 0, ev.key.codePointAt(0)); return }
+    // Text is produced on keydown only; keyup carries the release code in b for EV_KEY_UP.
+    if (down && isText(ev)) { ev.preventDefault(); send(EV_TEXT, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), 0, ev.key.codePointAt(0)); return }
     ev.preventDefault()
     send(EV_KEY, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), down ? code : 0, down ? 0 : code)
   }

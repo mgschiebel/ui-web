@@ -10,6 +10,8 @@ Config {
         "fixtures/hello/smoke.mjs",
         "fixtures/hello/executor_smoke.mjs",
         "fixtures/hello/bridge_smoke.mjs",
+        "fixtures/hello/keyboard_smoke.mjs",
+        "fixtures/hello/headless-typing.png",
         "fixtures/hello/headless.png",
         "fixtures/hello/hello.wasm"
     ]

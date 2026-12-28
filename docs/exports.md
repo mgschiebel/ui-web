@@ -231,3 +231,22 @@ uninvalidated mutation keeps the first draft, and a step after `invalidate()` pa
 
 `bridge_smoke.mjs` proves the whole loop and asserts the painted frame: after the stub fetch the
 text **runs** (not just app state) include `fetched body`.
+
+## Keyboard mapping: two fixed bugs
+
+- **Printable keydowns produced `keyCode` 0.** The emitted `keyCode` chained its branches with
+  `??`: for a printable key the F-key branch evaluated to `0`, and `0 ?? scalar` is `0`, so the
+  scalar fallback was unreachable. The generated function now spells the branches out — named key,
+  F1..F12, then `ev.key.codePointAt(0)` — and is exported so `keyboard_smoke.mjs` pins it
+  (`a` → 97, `A` → 65, `ä` → 228, `F12` → 63247, `Shift` → 0).
+- **Keyup doubled typed characters.** `keyup` ran the same handler and sent `EV_TEXT` again, so one
+  keypress typed twice. Text is now produced on keydown only; keyup still carries the release code
+  in `EV_KEY_UP`'s `b`.
+
+Text classification also covers layout input: `isText` accepts a single scalar that is not a
+Cmd/Ctrl chord, and still treats AltGr as text (it sets `ctrlKey` on Windows and `altKey`
+elsewhere, and `ev.key` already holds the produced character).
+
+Verified in headless Chromium: click the canvas, Tab to the field, type `H`, `i`, `!` — the frame
+shows exactly `Hi!` (`fixtures/hello/headless-typing.png`), and `keyboard_smoke.mjs` drives the same
+scalars through the wasm boundary in node (`typed "Hi!..."`).
