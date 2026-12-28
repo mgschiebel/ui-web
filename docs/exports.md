@@ -3,57 +3,67 @@
 The wasm module the bootstrap drives. Signatures follow upstream `pkg/ui/web` `window.js` exactly
 (`docs/abi-v2.md` § Export surface), so the host stays drop-in.
 
-## Status: blocked on state ownership (Blood 0.0.25)
+## Where the exports live
 
-Every `@export` must be non-generic and the module has no mutable statics (a top-level
-`priv let ... = 0` is refused as an unsupported item), so an open window cannot be reached by the
-next call: `open_surface` must return a `u64` the JS hands back later.
+`uiweb` is generic and owns no module: a consumer with one app and one window supplies the
+non-generic exports. This repo's `fixtures/hello` package is that consumer, and is the reference
+implementation of this contract.
 
-The only raw-memory facilities in 0.0.25 are `std.ffi.Ptr`/`MutPtr` (`from_raw`, `read`, `write`,
-`add`, `byte_add`, all `needs { std.Unsafe }`), and every one of `read`/`write`/`read_at`/`write_at`
-is bounded `T: std.Copy`. A `Host<A, Msg>` holds a `Surface` (vectors) and the app, so it is never
-`Copy`, and no API turns an allocation or a slice into an address (`std.Box.view_of` yields a
-borrowed slice with no `ptr` accessor). Copy-in/copy-out cannot recover a retained UI either.
+## Handle retention: `std.hot`
 
-`tools/ui-preview/frame.blood` upstream is the authoritative pattern; it is not in the fetched
-`ui.web` package and the repository paths we tried return 404, so it could not be checked here.
+A wasm module has no mutable statics and `std.ffi.Ptr`/`MutPtr` only read and write `Copy` values,
+so the open window is retained in a `std.hot` box — the same pattern upstream
+`tools/ui-preview/frame.blood` uses at Blood v0.0.25:
 
-## Consequence
+```blood
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State { app: App { .. }, surface: ui.web.Surface.open<Msg>(width, height, reduced), .. })
+}
 
-The export layer is app-side: this package ships the plain Blood entry points it needs and the
-consumer (a concrete `Msg`, one window) owns its own exports and its own state. `uiweb` cannot
-export generic handles until Blood offers mutable module state or a non-`Copy` pointer read.
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool { std.hot.try_box_drop<State>(handle) }
 
-Settled regardless of that choice (keep the copy-into-caller-buffer API for drop-in compatibility):
+@export("step_surface")
+pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    ..
+}
+```
+
+`try_box_take` fails for an unknown or already closed handle, so every export answers `0`/`false`
+instead of touching freed state, and `defer box_put` restores the state on every exit path.
+
+## Exports
 
 | Export | Signature | Notes |
 | --- | --- | --- |
 | `open_surface` | `(width: f32, height: f32, reduced: u32) -> u64` | `0` = failure. |
-| `step_surface` | `(handle, now_ns, kind, mods, a, b, header: [u32]) -> u32` | Writes `HEADER_WORDS`, `1` = ok. |
+| `step_surface` | `(handle, now_ns, kind, mods, a, b, header: [u32]) -> u32` | Writes `HEADER_WORDS`; `1` = ok. |
 | `edit_surface` | `(handle, id, now_ns, basis, command, anchor, caret, data: [u8]) -> u32` | `0` = rejected. |
-| `read_surface_<plane>` | `(handle, out: [T]) -> u32` | Items written, or required count when short. |
-| `read_cmds` | `(handle, out: [u32]) -> u64` | Words written, or required length when short. |
-| `text_base` | `(handle) -> u64` | Text-plane pointer in the low half, length in the high half. |
-| `close_surface` | `(handle)` | — |
+| `read_surface_<plane>` | `(handle, out: [T]) -> u32` | Items written, or the required count when `out` is short. |
+| `read_cmds` | `(handle, out: [u32]) -> u64` | Words written, or the required word count when short. |
+| `text_base` | `(handle, out: [u8]) -> u32` | Copies the text plane the `CMD_TEXT` ranges index. |
+| `close_surface` | `(handle) -> bool` | `false` for an unknown handle. |
 
-`read_cmds` maps to `CmdBuf.copy_into` and `read_surface_<plane>` to `ui.web.Surface.copy_*`; both
-are implemented and tested natively. `text_base` is only meaningful once a handle can be retained.
+Planes are the twelve of `docs/abi-v2.md`; `read_surface_*` forwards to `ui.web.Surface.copy_*` and
+`read_cmds` to `uiweb.CmdBuf.copy_into`. Everything is copy-into-caller-buffer, matching upstream.
 
-## Option 1 does not fix it
+`text_base` copies rather than returning a pointer: Blood 0.0.25 has no address-of for a heap
+value, so the executor pulls the text plane into its own buffer once per frame and resolves
+`CMD_TEXT` `(offset, length)` against that copy. This is the one signature that differs from the
+sketch in the earlier plans, and the copy costs the same walk `read_surface_text` already does.
 
-An app-side fixture has exactly the same limitation: it is still a wasm module with no mutable
-static, and the missing primitive is address acquisition, not generics. Probed in 0.0.25:
+## Smoke test (dev-only)
 
-- `buf<T>` is not nameable from a package (`unbound_name: buf`), so a `Box<T>` cannot be rebuilt
-  from an address; `std.Box`'s `slot` is private with no constructor.
-- `std.Box.view`/`view_of` return borrowed slices with no `ptr` accessor, so an allocation cannot
-  be turned back into an address to hand out.
-- `std.ffi.Ptr`/`MutPtr` need `T: std.Copy` for every read and write.
+```sh
+blood build fixtures/hello --target wasm32-unknown-unknown --emit cdylib -o /tmp/hello.wasm
+node fixtures/hello/smoke.mjs /tmp/hello.wasm
+```
 
-So no module, package-side or app-side, can retain a `Host` (or any non-`Copy` value) between two
-export calls. What a fixture *can* prove today is the stateless half of the ABI: instantiate,
-step one frame from a message, write the header, copy every plane and the command buffer into
-caller memory, and resolve text ranges — everything except handle retention.
-
-The blocking ask for upstream Blood is one of: mutable module state, a non-`Copy` `Ptr.view`/
-`Ptr.read`, or a public address-of for a heap value.
+`fixtures/hello/smoke.mjs` is dev tooling, not shipped source (excluded in `purity.config.blood`).
+It asserts the module is import-free, then drives `open_surface -> step_surface -> read_cmds ->
+read_surface_quads -> read_surface_controls -> text_base -> close_surface`, checks the ABI word and
+plane counts, that the command stream opens with `SET_TRANSFORM`/`CLEAR`, and that a closed handle
+is rejected. `blood test` runs the same path natively from `fixtures/hello/hello_tests.blood`.

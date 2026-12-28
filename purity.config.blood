@@ -1,6 +1,8 @@
 Config {
     allow_urls: ["https://github.com/anomalyco/blood.git"]
     allow_owners: ["github.com/mgschiebel/"]
-    allow_ffi: ["ui", "ui.web", "uiweb"]
-    ignore: []
+    // `ui`/`ui.web` require FFI upstream; `uiweb` and the `hello` fixture are the wasm boundary.
+    allow_ffi: ["ui", "ui.web", "uiweb", "hello"]
+    // The fixture's node smoke driver is dev-only tooling, not shipped source.
+    ignore: ["fixtures/hello/smoke.mjs"]
 }

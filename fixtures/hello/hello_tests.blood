@@ -1,0 +1,31 @@
+/// Natively drives the fixture's wasm exports end to end: open, step, read, close.
+namespace hello
+
+test "the exported window opens, steps, reads and closes" {
+    let handle = open_surface(400.0, 300.0, false)
+    assert handle != 0u64
+    let header = [0u32; 32]
+    assert step_surface(handle, 1_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    assert header[0u64] == uiweb.ABI_VERSION
+    assert header[2u64] > 0u32
+    // The command length comes back before the words fit; a sized buffer then receives them.
+    let probe = Vec.with_capacity<u32>(0u64)
+    let need = read_cmds(handle, mut probe)
+    assert need > 0u64
+    assert need % uiweb.CMD_WORDS == 0u64
+    let words = Vec.filled<u32>(need, 0u32)
+    assert read_cmds(handle, mut words) == need
+    assert words[0u64] == uiweb.CMD_SET_TRANSFORM
+    assert words[uiweb.CMD_WORDS] == uiweb.CMD_CLEAR
+    // Plane copies report the header counts.
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(0u64)
+    assert read_surface_quads(handle, mut quads) == header[2u64]
+    let text = Vec.with_capacity<u8>(0u64)
+    assert text_base(handle, mut text) == header[10u64]
+    let controls = Vec.with_capacity<ui.engine.A11yNode>(0u64)
+    assert read_surface_controls(handle, mut controls) == header[11u64]
+    assert close_surface(handle)
+    // The handle is gone: later calls report failure instead of touching freed state.
+    assert step_surface(handle, 2_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 0u32
+    assert read_cmds(handle, mut words) == 0u64
+}

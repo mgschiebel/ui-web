@@ -1,0 +1,12 @@
+Package {
+    name: "hello"
+    version: "0.1.0"
+    ffi: .Some { value: Ffi {
+        symbols: ["blood_alloc", "blood_free", "open_surface", "close_surface", "step_surface", "edit_surface", "read_cmds", "text_base", "read_surface_*"]
+    } }
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "ui.web", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] },
+        Dep { name: "uiweb", source: .Path { path: "../../packages/uiweb" } },
+    ]
+}

@@ -1,0 +1,295 @@
+/// Dev fixture: a concrete app plus the non-generic wasm exports of `docs/exports.md`.
+///
+/// `uiweb` is generic and owns no wasm module; a consumer with one app and one window supplies the
+/// exports. This fixture is that consumer, kept small enough to drive from a node smoke test.
+namespace hello
+
+@derive(Copy, Eq)
+enum Msg { None }
+
+@derive(Copy)
+struct App { rows: u64 }
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) {
+        v.col("root", ui.Box {}, |mut v| {
+            v.button("arm", "Arm", Msg.None)
+            for i in 0u64..s.rows {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
+            }
+        })
+    }
+    fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
+        let _ = msg
+        let _ = s
+        let _ = cmds
+    }
+}
+
+/// Retained window: the app, its surface, and the scratch planes one painted frame needs.
+struct State {
+    width: f32
+    height: f32
+    app: App
+    surface: ui.web.Surface<Msg>
+    cmds: uiweb.CmdBuf
+    quads: Vec<ui.engine.QuadInst>
+    strokes: Vec<ui.engine.StrokeInst>
+    runs: Vec<ui.engine.TextRun>
+    clips: Vec<ui.engine.ClipRect>
+    controls: Vec<ui.engine.A11yNode>
+}
+
+@export("open_surface")
+pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
+    std.hot.box_new<State>(State {
+        width: width
+        height: height
+        app: App { rows: 3u64 }
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+        cmds: uiweb.CmdBuf.new()
+        quads: Vec.with_capacity<ui.engine.QuadInst>(0u64)
+        strokes: Vec.with_capacity<ui.engine.StrokeInst>(0u64)
+        runs: Vec.with_capacity<ui.engine.TextRun>(0u64)
+        clips: Vec.with_capacity<ui.engine.ClipRect>(0u64)
+        controls: Vec.with_capacity<ui.engine.A11yNode>(0u64)
+    })
+}
+
+@export("close_surface")
+pub fn close_surface(handle: u64) -> bool {
+    std.hot.try_box_drop<State>(handle)
+}
+
+@export("step_surface")
+pub fn step_surface(
+    handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32],
+) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let h = s.surface.step(mut s.app, now_ns, kind, mods, a, b)
+    let ok = ui.web.write_header(h, mut header)
+    if ok == 0u32 { return 0u32 }
+    // Refresh the scratch planes to the frame's counts, then paint the whole frame.
+    if h.quads.to_u64() > s.quads.len() {
+        s.quads = Vec.filled<ui.engine.QuadInst>(h.quads.to_u64(), zero_quad())
+    }
+    if h.strokes.to_u64() > s.strokes.len() {
+        s.strokes = Vec.filled<ui.engine.StrokeInst>(h.strokes.to_u64(), zero_stroke())
+    }
+    if h.runs.to_u64() > s.runs.len() {
+        s.runs = Vec.filled<ui.engine.TextRun>(h.runs.to_u64(), zero_run())
+    }
+    if h.clips.to_u64() > s.clips.len() {
+        s.clips = Vec.filled<ui.engine.ClipRect>(h.clips.to_u64(), zero_clip())
+    }
+    if h.controls.to_u64() > s.controls.len() {
+        s.controls = Vec.filled<ui.engine.A11yNode>(h.controls.to_u64(), zero_node())
+    }
+    let _ = s.surface.copy_quads(mut s.quads)
+    let _ = s.surface.copy_strokes(mut s.strokes)
+    let _ = s.surface.copy_runs(mut s.runs)
+    let _ = s.surface.copy_clips(mut s.clips)
+    let _ = s.surface.copy_controls(mut s.controls)
+    let (field, pointer) = uiweb.suppression_targets(h.focus, s.controls.view_of(), false)
+    s.cmds.clear_all()
+    uiweb.paint_frame(mut s.cmds, s.quads.view_of(), s.strokes.view_of(), s.runs.view_of(),
+        s.clips.view_of(), field, pointer, h.text_bytes.to_u64(), s.width, s.height, 1.0, true)
+    ok
+}
+
+@export("edit_surface")
+pub fn edit_surface(
+    handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8],
+) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.edit(mut s.app, id, time_ns, basis, command, anchor, caret, data)
+}
+
+/// Command words of the last stepped frame into `out`; the required length when `out` is short.
+@export("read_cmds")
+pub fn read_cmds(handle: u64, mut out: [u32]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.cmds.copy_into(mut out[0u64..len])
+}
+
+/// The text plane the `CMD_TEXT` ranges index. There is no address-of in Blood 0.0.25, so the
+/// executor pulls it into its own buffer once per frame; this *is* that base buffer.
+@export("text_base")
+pub fn text_base(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_text")
+pub fn read_surface_text(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_text(mut out[0u64..len])
+}
+
+@export("read_surface_quads")
+pub fn read_surface_quads(handle: u64, mut out: [ui.engine.QuadInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_quads(mut out[0u64..len])
+}
+
+@export("read_surface_tris")
+pub fn read_surface_tris(handle: u64, mut out: [ui.engine.TriInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_tris(mut out[0u64..len])
+}
+
+@export("read_surface_icons")
+pub fn read_surface_icons(handle: u64, mut out: [ui.engine.IconRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_icons(mut out[0u64..len])
+}
+
+@export("read_surface_runs")
+pub fn read_surface_runs(handle: u64, mut out: [ui.engine.TextRun]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_runs(mut out[0u64..len])
+}
+
+@export("read_surface_glyphs")
+pub fn read_surface_glyphs(handle: u64, mut out: [ui.engine.GlyphInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_glyphs(mut out[0u64..len])
+}
+
+@export("read_surface_strokes")
+pub fn read_surface_strokes(handle: u64, mut out: [ui.engine.StrokeInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_strokes(mut out[0u64..len])
+}
+
+@export("read_surface_images")
+pub fn read_surface_images(handle: u64, mut out: [ui.engine.ImageInst]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_images(mut out[0u64..len])
+}
+
+@export("read_surface_clips")
+pub fn read_surface_clips(handle: u64, mut out: [ui.engine.ClipRect]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_clips(mut out[0u64..len])
+}
+
+@export("read_surface_controls")
+pub fn read_surface_controls(handle: u64, mut out: [ui.engine.A11yNode]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_controls(mut out[0u64..len])
+}
+
+@export("read_surface_names")
+pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_names(mut out[0u64..len])
+}
+
+@export("read_surface_surfaces")
+pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let len = out.len()
+    s.surface.copy_surfaces(mut out[0u64..len])
+}
+
+priv fn zero_quad() -> ui.engine.QuadInst {
+    ui.engine.QuadInst {
+        rect: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        kind: 0u32
+        flags: 0u32
+        radii: halves(0.0, 0.0, 0.0, 0.0)
+        border: halves(0.0, 0.0, 0.0, 0.0)
+        fill: halves(0.0, 0.0, 0.0, 0.0)
+        second_ink: halves(0.0, 0.0, 0.0, 0.0)
+        shadow: halves(0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+priv fn zero_stroke() -> ui.engine.StrokeInst {
+    ui.engine.StrokeInst {
+        ctrl: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        end_w: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        arc: halves(0.0, 0.0, 0.0, 0.0)
+        ink: halves(0.0, 0.0, 0.0, 0.0)
+        meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0u32, 0u32, 0u32])
+    }
+}
+
+priv fn zero_run() -> ui.engine.TextRun {
+    ui.engine.TextRun {
+        rect: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        byte_off: 0u32
+        byte_len: 0u32
+        size_milli: 0u16
+        face: 0u8
+        align: 0u8
+        rgba: [0u8, 0u8, 0u8, 0u8]
+        shift: std.simd.f32x2.from_array([0.0, 0.0])
+        loose: 0.0
+        fade_y: 0.0
+    }
+}
+
+priv fn zero_clip() -> ui.engine.ClipRect {
+    ui.engine.ClipRect {
+        rect: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        radii: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+    }
+}
+
+priv fn zero_node() -> ui.engine.A11yNode {
+    ui.engine.A11yNode {
+        id: 0u64
+        parent: 0u64
+        x: 0.0
+        y: 0.0
+        w: 0.0
+        h: 0.0
+        label_at: 0u32
+        label_len: 0u32
+        value_at: 0u32
+        value_len: 0u32
+        pos_in_set: 0u32
+        set_size: 0u32
+        role: 0u8
+        flags: 0u8
+        reserved: 0u16
+        pad: 0u32
+    }
+}
+
+priv fn halves(a: f32, b: f32, c: f32, d: f32) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([a.to_f16(), b.to_f16(), c.to_f16(), d.to_f16()])
+}
