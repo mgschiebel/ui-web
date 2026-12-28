@@ -234,3 +234,36 @@ delivered state back from the box). The remaining candidate is `ui.web.Surface.s
 
 `bridge_smoke.mjs` keeps asserting the state-level bridge; the painted assertion stays out and
 `v0.3.0` is not tagged until the step path paints the state it is given.
+
+### Reproduction: upstream needs `Scene.invalidate`
+
+The stale draw reproduces with **no `uiweb` code at all**, in a scratch app stepped directly:
+
+```blood
+let app = ProbeApp { label: "one" }
+let w = ui.Scene.open<ProbeMsg>(64u64, 320.0, 200.0)
+let _ = w.step(app, mut sh, ui.OutlineText {})   // decl bytes: "one"
+app.label = "two"
+let _ = w.step(app, mut sh, ui.OutlineText {})   // still "one"
+let _ = w.step(app, mut sh, ui.OutlineText {})   // still "one"
+```
+
+The same happens through `ui.web.Surface.step` (and `step_with`), so the bridge, the hot box, the
+fixture and this package's `Host` are all innocent: `ui` only rebuilds a view when the scene is
+dirty, and an out-of-band state change (a fetched reply landing in app state) never marks it.
+`ui/step.blood` documents the required call:
+
+```blood
+/// Marks app state dirty after an external mutation outside `App.on` (such as draining async I/O),
+/// discarding any staged draft view and scheduling a `.Rebuild`.
+pub fn Scene.invalidate<Msg>(mut w: ui.Scene<Msg>)
+```
+
+`ui.web.Surface` does not expose it (its `win` is private), so this repo cannot call it. Options for
+the coordinator: (a) upstream patch adding `Surface.invalidate` forwarding to `win.invalidate` —
+the smallest correct fix; (b) a `uiweb` surface that drives `ui.Scene` directly and reuses
+`ui.engine` projection, which duplicates `pkg/ui/web/surface.blood`; (c) an event that forces a
+relayout after delivery, which is a guess until measured.
+
+`v0.3.0` stays untagged: the bridge is proven at the state level, the painted frame is blocked on
+(a).
