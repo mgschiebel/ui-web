@@ -97,3 +97,45 @@ is marked provisional in the generated source until `ui.Window.input` is documen
 wasm load), and `fixtures/hello/executor_smoke.mjs` runs the emitted executor in node against the
 built module with a recording context, asserting the transform, clear, fills, substituted fonts and
 the painted button label.
+
+## Input, resize and DPR
+
+Host events carry their payload in the `HostEvent.a`/`b` words, in the encodings
+`ui.engine.HostEvent.input` decodes (`window/core.blood`):
+
+| Event | `mods` | `a` | `b` |
+| --- | --- | --- | --- |
+| `EV_RESIZE` (2) | — | width × 16 | height × 16 |
+| `EV_MOVE` (3), `EV_DOWN` (4), `EV_UP` (5) | modifier bits | x × 16 | y × 16 |
+| `EV_SCROLL` (6) | `WHEEL_PRECISE` for pixel deltas, plus mods | Δx × 16 | Δy × 16 |
+| `EV_KEY` (7) | mods + `MOD_REPEAT` on auto-repeat | `ui.engine.mac_key` code | — |
+| `EV_KEY_UP` (18) | mods | — | raw key code |
+
+Coordinates are points in 1/16 units (`HostEvent.input` divides by 16). Modifier bits are
+`mac_mods`: 0 cmd, 1 shift, 2 option, 3 ctrl, so the emitted bootstrap maps
+`metaKey/shiftKey/altKey/ctrlKey` onto them. Key codes mirror `ui.engine.mac_key`: named keys
+(`Tab` 9, `Enter` 13, `Escape` 27, `Backspace` 127, `Space` 32, arrows 63232-63235,
+`Insert/Delete/Home/End/PageUp/PageDown` 63271-63277), `F1..F12` 63236-63247, and every other
+printable key as its lowercase Unicode scalar.
+
+DPR and resize: `open_surface` takes CSS points; the emitted bootstrap sizes the canvas backing
+store to `css × devicePixelRatio`, calls `set_viewport(handle, w, h, dpr)` so Blood paints with
+that device scale, and watches the element with `ResizeObserver`, re-calling `set_viewport` and
+sending `EV_RESIZE`. A consumer therefore needs one export beyond the wire ABI:
+
+| Export | Signature | Notes |
+| --- | --- | --- |
+| `set_viewport` | `(handle, width: f32, height: f32, scale: f32) -> u32` | CSS size and pixel ratio for later frames. |
+
+## Headless-browser smoke (dev-only)
+
+```sh
+cd fixtures/hello && python3 -m http.server 8791   # then open http://127.0.0.1:8791/index.html
+```
+
+Verified in headless Chromium: the page loads the emitted module and the built wasm, the frame
+paints (the fixture's `Arm` label renders, `fixtures/hello/headless.png`), a click lands on the
+canvas without errors, and the only console message is a missing `favicon.ico`. Input and edit
+frames are covered headlessly in node as well: `executor_smoke.mjs` clicks the text field through
+the wasm boundary and re-executes the resulting command stream, and `blood test` asserts the click
+focuses the field and `edit_surface(..., TYPE, ...)` commits text into the frame's text plane.

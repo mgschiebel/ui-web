@@ -50,5 +50,35 @@ const fonts = calls.filter(c => c[0] === 'set:font').map(c => c[1])
 assert.ok(fonts.every(f => f.includes('px') && !f.includes('{s}')), 'font size substituted')
 const colors = calls.filter(c => c[0] === 'set:fillStyle').map(c => c[1])
 assert.ok(colors.every(c => typeof c !== 'string' || c.startsWith('rgba(') || c === 'transparent'), 'colors formatted')
+// An input frame: click the text field, then re-execute the new command stream.
+const controlsPtr = alloc(2 * 64)
+const nctrl = e.read_surface_controls(handle, controlsPtr, 2)
+let fieldX = 0, fieldY = 0
+for (let i = 0; i < nctrl; i++) {
+  const p = controlsPtr + i * 64
+  if (e.memory.buffer.byteLength && new DataView(e.memory.buffer).getUint8(p + 56) === 8) {
+    fieldX = new DataView(e.memory.buffer).getFloat32(p + 16, true) + new DataView(e.memory.buffer).getFloat32(p + 24, true) / 2
+    fieldY = new DataView(e.memory.buffer).getFloat32(p + 20, true) + new DataView(e.memory.buffer).getFloat32(p + 28, true) / 2
+  }
+}
+assert.ok(fieldX > 0 || fieldY > 0, 'field control found')
+assert.equal(e.step_surface(handle, 2_000_000n, 4, 0, Math.round(fieldX * 16), Math.round(fieldY * 16), headerPtr, 32), 1, 'pointer down accepted')
+assert.equal(e.step_surface(handle, 3_000_000n, 5, 0, Math.round(fieldX * 16), Math.round(fieldY * 16), headerPtr, 32), 1, 'pointer up accepted')
+dv = new DataView(e.memory.buffer)
+const inputWords = Number(e.read_cmds(handle, 0, 0))
+const inputPtr = alloc(inputWords * 4)
+assert.equal(Number(e.read_cmds(handle, inputPtr, inputWords)), inputWords)
+const inputCalls = []
+const inputCtx = new Proxy({}, {
+  get(t, k) {
+    if (k === 'createLinearGradient') return () => ({ addColorStop: () => {} })
+    if (typeof k === 'string' && t[k] !== undefined) return t[k]
+    return (...args) => { inputCalls.push([k, ...args]) }
+  },
+  set(t, k, v) { t[k] = v; inputCalls.push([`set:${k}`, v]); return true },
+})
+execute(inputCtx, new DataView(e.memory.buffer), inputPtr, inputWords, new Uint8Array(e.memory.buffer, textPtr, textBytes))
+assert.ok(inputCalls.some(c => c[0] === 'set:font'), 'input frame still paints text')
+
 assert.equal(e.close_surface(handle), 1)
 console.log(`executor ok: ${need / CMD_WORDS} commands, ${texts.length} text runs, ${colors.length} fill styles, label ${JSON.stringify(texts[0])}`)

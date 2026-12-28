@@ -8,6 +8,8 @@ Config {
         "fixtures/hello/bootstrap.js",
         "fixtures/hello/index.html",
         "fixtures/hello/smoke.mjs",
-        "fixtures/hello/executor_smoke.mjs"
+        "fixtures/hello/executor_smoke.mjs",
+        "fixtures/hello/headless.png",
+        "fixtures/hello/hello.wasm"
     ]
 }

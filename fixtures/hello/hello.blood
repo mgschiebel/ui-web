@@ -4,24 +4,33 @@
 /// exports. This fixture is that consumer, kept small enough to drive from a node smoke test.
 namespace hello
 
-@derive(Copy, Eq)
-enum Msg { None }
+@derive(Eq)
+enum Msg {
+    None
+    Field { text: str }
+}
 
-@derive(Copy)
-struct App { rows: u64 }
+struct App {
+    rows: u64
+    name: str = ""
+}
 
 impl ui.App<Msg> for App {
     fn draw(s: App, mut v: ui.View<Msg>) {
         v.col("root", ui.Box {}, |mut v| {
             v.button("arm", "Arm", Msg.None)
+            // A single-line field, so the fixture can exercise edit frames end to end.
+            v.field("name", "Name", s.name.clone(), ui.FieldSpec {}, { move text => Msg.Field { text: move text } })
             for i in 0u64..s.rows {
                 v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
             }
         })
     }
     fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-        let _ = msg
-        let _ = s
+        match msg {
+            Msg.None => ()
+            Msg.Field { text } => s.name = text.clone()
+        }
         let _ = cmds
     }
 }
@@ -30,6 +39,7 @@ impl ui.App<Msg> for App {
 struct State {
     width: f32
     height: f32
+    scale: f32
     app: App
     surface: ui.web.Surface<Msg>
     cmds: uiweb.CmdBuf
@@ -45,6 +55,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
     std.hot.box_new<State>(State {
         width: width
         height: height
+        scale: scale_of(reduced)
         app: App { rows: 3u64 }
         surface: ui.web.Surface.open<Msg>(width, height, reduced)
         cmds: uiweb.CmdBuf.new()
@@ -94,8 +105,19 @@ pub fn step_surface(
     let (field, pointer) = uiweb.suppression_targets(h.focus, s.controls.view_of(), false)
     s.cmds.clear_all()
     uiweb.paint_frame(mut s.cmds, s.quads.view_of(), s.strokes.view_of(), s.runs.view_of(),
-        s.clips.view_of(), field, pointer, h.text_bytes.to_u64(), s.width, s.height, 1.0, true)
+        s.clips.view_of(), field, pointer, h.text_bytes.to_u64(), s.width, s.height, s.scale, true)
     ok
+}
+
+/// Viewport and device scale for the next frames (CSS points and pixel ratio).
+@export("set_viewport")
+pub fn set_viewport(handle: u64, width: f32, height: f32, scale: f32) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.width = width
+    s.height = height
+    s.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+    1u32
 }
 
 @export("edit_surface")
@@ -292,4 +314,9 @@ priv fn zero_node() -> ui.engine.A11yNode {
 
 priv fn halves(a: f32, b: f32, c: f32, d: f32) -> simd<f16, 4> {
     std.simd.f16x4.from_array([a.to_f16(), b.to_f16(), c.to_f16(), d.to_f16()])
+}
+
+priv fn scale_of(reduced: bool) -> f32 {
+    let _ = reduced
+    1.0
 }

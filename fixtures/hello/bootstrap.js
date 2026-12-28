@@ -8,11 +8,32 @@ export const CMD_BYTES = 48
 
 const FLAG_ANIMATING = 4, FLAG_HAS_DEADLINE = 8, FLAG_QUIT = 16
 export const EV_TICK = 1
+export const EV_RESIZE = 2
 export const EV_MOVE = 3
 export const EV_DOWN = 4
 export const EV_UP = 5
 export const EV_SCROLL = 6
 export const EV_KEY = 7
+
+const MOD_REPEAT = 16, WHEEL_PRECISE = 0x00400000, FIXED = 16
+// Named keys, mirroring ui.engine.mac_key; printable keys carry their lowercase scalar.
+const KEYS = { Tab: 9, Enter: 13, Escape: 27, Backspace: 127, ' ': 32, ArrowUp: 63232, ArrowDown: 63233, ArrowLeft: 63234, ArrowRight: 63235, Insert: 63271, Delete: 63272, Home: 63273, End: 63275, PageUp: 63276, PageDown: 63277 }
+const FK = [
+  63236,
+  63237,
+  63238,
+  63239,
+  63240,
+  63241,
+  63242,
+  63243,
+  63244,
+  63245,
+  63246,
+  63247,
+]
+const keyCode = ev => KEYS[ev.key] ?? (FK[/^F(\d+)$/.exec(ev.key)?.[1] - 1] ?? 0) ?? (ev.key.length === 1 ? ev.key.toLowerCase().codePointAt(0) : 0)
+const mods = ev => (ev.metaKey ? 1 : 0) | (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.ctrlKey ? 8 : 0)
 
 const FACES = [
   '400 {s}px system-ui,sans-serif',
@@ -78,8 +99,9 @@ export async function start(opts) {
   const e = instance.exports
   const alloc = n => { const p = e.blood_alloc(n, 16) >>> 0; if (!p) throw Error('alloc ' + n); return p }
   const headerPtr = alloc(HEADER_BYTES)
+  const dpr = opts.dpr || globalThis.devicePixelRatio || 1
   const width = canvas.clientWidth || canvas.width || 0, height = canvas.clientHeight || canvas.height || 0
-  canvas.width = width; canvas.height = height
+  canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr)
   const handle = e.open_surface(width, height, 0)
   if (!handle) throw Error('open_surface failed')
   const ctx = canvas.getContext('2d')
@@ -106,14 +128,27 @@ export async function start(opts) {
     else if (res.flags & FLAG_HAS_DEADLINE) timer = setTimeout(() => requestAnimationFrame(t => schedule(frame(t, EV_TICK))), Math.max(0, res.deadlineMs - performance.now()))
   }
   const send = (kind, mods = 0, a = 0, b = 0) => { try { schedule(frame(performance.now(), kind, mods, a, b)) } catch (err) { stop(); onError(err) } }
-  // Input mapping is provisional until ui.Window.input is documented for the host: pointer
-  // coordinates in points, wheel deltas, and key codes in the payload words.
-  canvas.addEventListener('pointermove', ev => send(EV_MOVE, ev.buttons, Math.round(ev.offsetX), Math.round(ev.offsetY)))
-  canvas.addEventListener('pointerdown', ev => { canvas.setPointerCapture(ev.pointerId); send(EV_DOWN, ev.buttons, Math.round(ev.offsetX), Math.round(ev.offsetY)) })
-  canvas.addEventListener('pointerup', ev => send(EV_UP, ev.buttons, Math.round(ev.offsetX), Math.round(ev.offsetY)))
-  canvas.addEventListener('wheel', ev => { ev.preventDefault(); send(EV_SCROLL, ev.deltaMode, Math.round(ev.deltaX), Math.round(ev.deltaY)) }, { passive: false })
-  canvas.tabIndex = 0
-  canvas.addEventListener('keydown', ev => { ev.preventDefault(); send(EV_KEY, (ev.shiftKey ? 1 : 0) | (ev.altKey ? 2 : 0) | (ev.ctrlKey ? 4 : 0) | (ev.metaKey ? 8 : 0), ev.keyCode, ev.key.length === 1 ? ev.key.charCodeAt(0) : 0) })
+  // Input mapping: pointer and wheel payloads are points in 1/16 units (HostEvent.input)
+  // divides by 16), key payloads are ui.engine.mac_key codes, mods are mac_mods bits.
+  const px = ev => Math.round(ev.offsetX * FIXED), py = ev => Math.round(ev.offsetY * FIXED)
+  canvas.addEventListener('pointermove', ev => send(EV_MOVE, mods(ev), px(ev), py(ev)))
+  canvas.addEventListener('pointerdown', ev => { canvas.setPointerCapture?.(ev.pointerId); canvas.focus(); send(EV_DOWN, mods(ev), px(ev), py(ev)) })
+  canvas.addEventListener('pointerup', ev => send(EV_UP, mods(ev), px(ev), py(ev)))
+  canvas.addEventListener('pointerleave', ev => send(EV_MOVE, 0, -1, -1))
+  canvas.addEventListener('wheel', ev => { ev.preventDefault(); send(EV_SCROLL, (ev.deltaMode === 0 ? WHEEL_PRECISE : 0) | mods(ev), Math.round(ev.deltaX * FIXED), Math.round(ev.deltaY * FIXED)) }, { passive: false })
+  const onKey = down => ev => { const code = keyCode(ev); if (!code) return; ev.preventDefault(); send(EV_KEY, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), down ? code : 0, down ? 0 : code) }
+  canvas.addEventListener('keydown', onKey(true))
+  canvas.addEventListener('keyup', onKey(false))
+  const applySize = () => {
+    const w = canvas.clientWidth || canvas.width, h = canvas.clientHeight || canvas.height
+    if (!w || !h) return null
+    canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr)
+    e.set_viewport(handle, w, h, dpr)
+    return [w, h]
+  }
+  const onResize = () => { const s = applySize(); if (s) send(EV_RESIZE, 0, Math.round(s[0] * FIXED), Math.round(s[1] * FIXED)) }
+  if (globalThis.ResizeObserver) new ResizeObserver(onResize).observe(canvas)
+  else globalThis.addEventListener?.('resize', onResize)
   try { schedule(frame(performance.now(), EV_TICK)) } catch (err) { stop(); onError(err); throw err }
   return { stop, frame }
 }
