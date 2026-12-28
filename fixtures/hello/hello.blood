@@ -18,8 +18,7 @@ struct App {
     status: u32 = 0u32
 }
 
-impl ui.App<Msg> for App {
-    fn draw(s: App, mut v: ui.View<Msg>) {
+priv fn draw_app(s: App, mut v: ui.View<Msg>) {
         // Explicit styles so the fixture reads on a browser page: a panel, a raised button and a
         // field well. The host paints what the app asks for; nothing comes from page CSS.
         let panel = v.style(ui.Style { bg: .Some(ui.Color { r: 0.09, g: 0.10, b: 0.13, a: 1.0 }) })
@@ -44,13 +43,25 @@ impl ui.App<Msg> for App {
                 v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
             }
         })
+}
+
+priv fn apply_msg(mut s: App, msg: Msg) -> () {
+    match msg {
+        Msg.None => ()
+        Msg.Fetch => s.wants_fetch = true
+        Msg.Field { text } => s.name = text.clone()
     }
+}
+
+priv fn on_app(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    apply_msg(mut s, msg)
+    cmds
+}
+
+impl ui.App<Msg> for App {
+    fn draw(s: App, mut v: ui.View<Msg>) { draw_app(s, mut v) }
     fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
-        match msg {
-            Msg.None => ()
-            Msg.Fetch => s.wants_fetch = true
-            Msg.Field { text } => s.name = text.clone()
-        }
+        apply_msg(mut s, msg)
         let _ = cmds
     }
 }
@@ -69,6 +80,8 @@ struct State {
     clips: Vec<ui.engine.ClipRect>
     controls: Vec<ui.engine.A11yNode>
     bridge: uiweb.Bridge
+    before_len: u32 = 0u32
+    after_len: u32 = 0u32
 }
 
 @export("open_surface")
@@ -103,7 +116,11 @@ pub fn step_surface(
     // The consumer's delivery hook and request trigger live here, not in the framework: replies
     // delivered since the last frame become app state before this frame is built.
     drain_replies(mut s)
-    let h = s.surface.step(mut s.app, now_ns, kind, mods, a, b)
+    s.before_len = s.app.name.len().to_u32()
+    let h = s.surface.step_with(mut s.app, now_ns, kind, mods, a, b,
+        { app, mut v => draw_app(app, mut v) },
+        { mut app, move msg, move cmds => on_app(mut app, move msg, move cmds) })
+    s.after_len = s.app.name.len().to_u32()
     if s.app.wants_fetch {
         s.app.wants_fetch = false
         let _ = s.bridge.request("GET", "https://example.test/hello", "")
@@ -361,6 +378,14 @@ priv fn drain_replies(mut s: State) -> () {
             .None => return
         }
     }
+}
+
+/// Debug: name length seen by step_surface before and after the step.
+@export("debug_lens")
+pub fn debug_lens(handle: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.before_len.to_u64() | (s.after_len.to_u64() << 32u64)
 }
 
 /// Debug: the app's current name value, for smoking the bridge end to end.

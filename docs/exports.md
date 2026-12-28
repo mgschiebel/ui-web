@@ -220,3 +220,17 @@ draw pass paints the pre-delivery app: the stale copy is on the fixture's step p
 `bridge_smoke.mjs` therefore asserts the bridge end to end at the state level and stops there; the
 painted assertion is a separate, open question about how the app reaches `Surface.step` and gets the
 tag when it is answered.
+
+### Draw-path instrumentation
+
+`debug_lens` publishes the name length `step_surface` sees immediately **before** and **after**
+`surface.step`, and the frame also painted that length as text. After delivery: before = 12,
+after = 12, painted = 0. Switching the fixture from `impl ui.App`/`Surface.step` to upstream
+`frame.blood`'s `Surface.step_with(mut s.app, .., draw, on)` reproduces it exactly, so it is not the
+handle, the closures or the `App` dispatch: the draw inside the step renders the *first* frame's
+app (every bound string stays at its initial value, while constants paint, and `app_name` reads the
+delivered state back from the box). The remaining candidate is `ui.web.Surface.step` ->
+`ui.Scene.step` reusing the first staged draft instead of re-drawing with the passed app.
+
+`bridge_smoke.mjs` keeps asserting the state-level bridge; the painted assertion stays out and
+`v0.3.0` is not tagged until the step path paints the state it is given.
