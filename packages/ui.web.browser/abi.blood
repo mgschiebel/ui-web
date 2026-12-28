@@ -1,0 +1,157 @@
+/// Wire contract (ABI v2) of the `ui.web` browser host, pinned from upstream `ui.web` v0.0.25:
+/// `pkg/ui/web/js/abi.js` (JS side) and `pkg/ui/web/surface.blood` (Blood side). Host code in this
+/// package reads frames only through these constants; `abi_tests.blood` pins them to the upstream
+/// values, and `docs/abi-v2.md` documents the same contract for reviewers.
+///
+/// Ported from `pkg/ui/web` (Copyright (C) 2026 Anomaly, MIT). See NOTICE.
+namespace ui.web.browser
+
+/// Wire version written to header word 0.
+pub const ABI_VERSION: u32 = 2u32
+/// Header size in `u32` words (128 bytes); `step_surface` always writes this many.
+pub const HEADER_WORDS: u64 = 32u64
+/// Header size in bytes, as allocated by the browser bootstrap.
+pub const HEADER_BYTES: u64 = 32u64 * 4u64
+/// Header words actually defined by ABI v2; words 26..32 are written as zero.
+pub const HEADER_USED_WORDS: u64 = 26u64
+/// Maximum UTF-8 byte length accepted by `edit_surface` (1 MiB).
+pub const MAX_EDIT_BYTES: u64 = 1048576u64
+
+/// Header `flags` bits.
+pub const FLAG_BUSY: u32 = 1u32
+pub const FLAG_RING: u32 = 2u32
+pub const FLAG_ANIMATING: u32 = 4u32
+pub const FLAG_HAS_DEADLINE: u32 = 8u32
+pub const FLAG_QUIT: u32 = 16u32
+/// `focus_value_at..focus_value_at + focus_value_len` in the `text` plane holds the authoritative
+/// UTF-8 value of a focused editable single-line field omitted from `controls`.
+pub const FLAG_HAS_FOCUS_VALUE: u32 = 32u32
+/// An active visible `Role.Dialog` node lives inside an input-blocking overlay container.
+pub const FLAG_MODAL: u32 = 64u32
+
+/// `SurfaceWire.flags` bits.
+pub const SURFACE_VISIBLE: u32 = 1u32
+pub const SURFACE_OVERLAY: u32 = 2u32
+
+/// `A11yNode.flags` bit set on controls emitted from the overlay layer.
+pub const CTRL_OVERLAY: u8 = 128u8
+
+/// `edit_surface` operation wire codes, matching `ui.FieldOperation`.
+pub const EDIT_SELECT: u32 = 0u32
+pub const EDIT_TYPE: u32 = 1u32
+pub const EDIT_PASTE: u32 = 2u32
+pub const EDIT_BACKSPACE: u32 = 3u32
+pub const EDIT_FORWARD_DELETE: u32 = 4u32
+pub const EDIT_CUT: u32 = 5u32
+pub const EDIT_UNDO: u32 = 6u32
+pub const EDIT_REDO: u32 = 7u32
+pub const EDIT_COMMIT: u32 = 8u32
+
+/// Header word holding the wire version (`ABI_VERSION`).
+pub const HEADER_ABI_WORD: u64 = 0u64
+/// Header word holding the `FLAG_*` bits.
+pub const HEADER_FLAGS_WORD: u64 = 1u64
+/// Header word holding the first plane count; the 12 plane counts occupy words 2..=13.
+pub const HEADER_QUADS_WORD: u64 = 2u64
+/// Byte offset form of `HEADER_QUADS_WORD`, as used by the browser bootstrap's `HEADER` table.
+pub const HEADER_QUADS: u64 = 8u64
+pub const HEADER_FOCUS_WORD: u64 = 14u64
+/// Low `u32` of the `u64` `deadline_ns` (header word 17 holds the high half).
+pub const HEADER_DEADLINE_WORD: u64 = 16u64
+pub const HEADER_SELECTION_ANCHOR_WORD: u64 = 18u64
+pub const HEADER_SELECTION_CARET_WORD: u64 = 19u64
+pub const HEADER_GLASS_LAYERS_WORD: u64 = 20u64
+pub const HEADER_GLYPH_LAYERS_WORD: u64 = 21u64
+/// Low `u32` of the `u64` `focus_rev` (header word 23 holds the high half).
+pub const HEADER_FOCUS_REV_WORD: u64 = 22u64
+pub const HEADER_FOCUS_VALUE_AT_WORD: u64 = 24u64
+pub const HEADER_FOCUS_VALUE_LEN_WORD: u64 = 25u64
+
+/// Byte stride of one `ui.engine.QuadInst`.
+pub const STRIDE_QUAD: u64 = 80u64
+/// Byte stride of one `ui.engine.TriInst`.
+pub const STRIDE_TRI: u64 = 64u64
+/// Byte stride of one `ui.engine.IconRun`.
+pub const STRIDE_ICON: u64 = 48u64
+/// Byte stride of one `ui.engine.TextRun`.
+pub const STRIDE_RUN: u64 = 64u64
+/// Byte stride of one `ui.engine.GlyphInst`.
+pub const STRIDE_GLYPH: u64 = 32u64
+/// Byte stride of one `ui.engine.StrokeInst`.
+pub const STRIDE_STROKE: u64 = 64u64
+/// Byte stride of one `ui.engine.ImageInst`.
+pub const STRIDE_IMAGE: u64 = 64u64
+/// Byte stride of one `ui.engine.ClipRect`.
+pub const STRIDE_CLIP: u64 = 32u64
+/// Byte stride of one `ui.engine.A11yNode`.
+pub const STRIDE_CONTROL: u64 = 64u64
+/// Byte stride of one `SurfaceWire` (`ui.engine.SurfacePlacement`).
+pub const STRIDE_SURFACE: u64 = 64u64
+/// Byte stride of `ui.engine.FrameUniforms`; not a plane, still part of the renderer contract.
+pub const STRIDE_UNIFORMS: u64 = 16u64
+
+/// Number of frame planes pulled per step, matching the 12 plane counts in the header.
+pub const PLANE_COUNT: u64 = 12u64
+
+/// One frame plane. Declared in header order: `Plane.index()` is its position, which fixes both
+/// the header word that carries its count and its order in `docs/abi-v2.md`.
+@derive(Copy, Eq)
+pub enum Plane { quads, tris, icons, runs, glyphs, strokes, images, clips, text, controls, names, surfaces }
+
+/// Zero-based plane position (0..11).
+pub fn Plane.index(p: Plane) -> u64 {
+    match p {
+        Plane.quads => 0u64
+        Plane.tris => 1u64
+        Plane.icons => 2u64
+        Plane.runs => 3u64
+        Plane.glyphs => 4u64
+        Plane.strokes => 5u64
+        Plane.images => 6u64
+        Plane.clips => 7u64
+        Plane.text => 8u64
+        Plane.controls => 9u64
+        Plane.names => 10u64
+        Plane.surfaces => 11u64
+    }
+}
+
+/// Header word carrying `p`'s item count (planes are contiguous from `HEADER_QUADS_WORD`).
+pub fn Plane.header_word(p: Plane) -> u64 {
+    HEADER_QUADS_WORD + p.index()
+}
+
+/// Byte stride of one item in `p`; `text` and `names` are byte planes.
+pub fn Plane.stride(p: Plane) -> u64 {
+    match p {
+        Plane.quads => STRIDE_QUAD
+        Plane.tris => STRIDE_TRI
+        Plane.icons => STRIDE_ICON
+        Plane.runs => STRIDE_RUN
+        Plane.glyphs => STRIDE_GLYPH
+        Plane.strokes => STRIDE_STROKE
+        Plane.images => STRIDE_IMAGE
+        Plane.clips => STRIDE_CLIP
+        Plane.text => 1u64
+        Plane.controls => STRIDE_CONTROL
+        Plane.names => 1u64
+        Plane.surfaces => STRIDE_SURFACE
+    }
+}
+
+/// Next wakeup derived from the header flag/deadline pair. Quit wins over Now, Now over At.
+@derive(Copy, Eq)
+pub enum Wakeup { idle, now, at { deadline_ns: u64 } }
+
+/// Decodes the header `flags` and `deadline_ns` into the single legal wakeup state.
+pub fn decode_wakeup(flags: u32, deadline_ns: u64) -> Wakeup {
+    if flags & FLAG_QUIT != 0u32 {
+        .idle
+    } else if flags & FLAG_ANIMATING != 0u32 {
+        .now
+    } else if flags & FLAG_HAS_DEADLINE != 0u32 {
+        .at { deadline_ns: deadline_ns }
+    } else {
+        .idle
+    }
+}

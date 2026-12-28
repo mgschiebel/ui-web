@@ -1,0 +1,148 @@
+/// Conformance tests for the ABI v2 wire contract in `abi.blood`.
+///
+/// Every literal here is copied from upstream `ui.web` v0.0.25 (`pkg/ui/web/js/abi.js` and the
+/// matching `surface.blood` constants), so drift in `abi.blood` fails a test instead of surfacing as
+/// a silent host/renderer mismatch. Upstream `abi_check.js` is the JS-side equivalent; the same table
+/// in prose is `docs/abi-v2.md`.
+namespace ui.web.browser
+
+test "header words match upstream HEADER byte offsets and fit HEADER_WORDS" {
+    assert ABI_VERSION == 2u32
+    assert HEADER_WORDS == 32u64
+    assert HEADER_BYTES == 128u64
+    assert HEADER_USED_WORDS == 26u64
+    assert MAX_EDIT_BYTES == 1048576u64
+    assert HEADER_ABI_WORD == 0u64
+    assert HEADER_FLAGS_WORD == 1u64
+    assert HEADER_QUADS_WORD == 2u64
+    // abi.js HEADER.focus = 56, .deadlineNs = 64, .selectionAnchor = 72, .selectionCaret = 76.
+    assert HEADER_FOCUS_WORD == 14u64
+    assert HEADER_DEADLINE_WORD == 16u64
+    assert HEADER_SELECTION_ANCHOR_WORD == 18u64
+    assert HEADER_SELECTION_CARET_WORD == 19u64
+    // abi.js HEADER.glassLayers = 80, .glyphLayers = 84, .focusRev = 88.
+    assert HEADER_GLASS_LAYERS_WORD == 20u64
+    assert HEADER_GLYPH_LAYERS_WORD == 21u64
+    assert HEADER_FOCUS_REV_WORD == 22u64
+    // abi.js HEADER.focusValueAt = 96, .focusValueLen = 100; words 26..32 stay zero.
+    assert HEADER_FOCUS_VALUE_AT_WORD == 24u64
+    assert HEADER_FOCUS_VALUE_LEN_WORD == 25u64
+    assert HEADER_FOCUS_VALUE_LEN_WORD + 1u64 == HEADER_USED_WORDS
+    assert HEADER_USED_WORDS <= HEADER_WORDS
+    // abi.js HEADER.quads = 8 is the byte form of word 2; the two forms must agree.
+    assert HEADER_QUADS == HEADER_QUADS_WORD * 4u64
+}
+
+test "plane order, header words, and record strides match upstream STRIDE table" {
+    assert PLANE_COUNT == 12u64
+    // Header order: quads, tris, icons, runs, glyphs, strokes, images, clips, text, controls,
+    // names, surfaces (abi.js STRIDE plus the two byte planes).
+    assert Plane.quads.index() == 0u64
+    assert Plane.tris.index() == 1u64
+    assert Plane.icons.index() == 2u64
+    assert Plane.runs.index() == 3u64
+    assert Plane.glyphs.index() == 4u64
+    assert Plane.strokes.index() == 5u64
+    assert Plane.images.index() == 6u64
+    assert Plane.clips.index() == 7u64
+    assert Plane.text.index() == 8u64
+    assert Plane.controls.index() == 9u64
+    assert Plane.names.index() == 10u64
+    assert Plane.surfaces.index() == 11u64
+    assert Plane.surfaces.index() + 1u64 == PLANE_COUNT
+
+    assert Plane.quads.header_word() == 2u64
+    assert Plane.tris.header_word() == 3u64
+    assert Plane.icons.header_word() == 4u64
+    assert Plane.runs.header_word() == 5u64
+    assert Plane.glyphs.header_word() == 6u64
+    assert Plane.strokes.header_word() == 7u64
+    assert Plane.images.header_word() == 8u64
+    assert Plane.clips.header_word() == 9u64
+    assert Plane.text.header_word() == 10u64
+    assert Plane.controls.header_word() == 11u64
+    assert Plane.names.header_word() == 12u64
+    assert Plane.surfaces.header_word() == 13u64
+    // The last plane count word must be immediately before the 64-bit `focus` word.
+    assert Plane.surfaces.header_word() + 1u64 == HEADER_FOCUS_WORD
+
+    // abi.js STRIDE: quad 80, tri 64, icon 48, run 64, glyph 32, stroke 64, image 64, clip 32,
+    // control 64, surface 64; the text/names byte planes are stride 1.
+    assert Plane.quads.stride() == 80u64
+    assert Plane.tris.stride() == 64u64
+    assert Plane.icons.stride() == 48u64
+    assert Plane.runs.stride() == 64u64
+    assert Plane.glyphs.stride() == 32u64
+    assert Plane.strokes.stride() == 64u64
+    assert Plane.images.stride() == 64u64
+    assert Plane.clips.stride() == 32u64
+    assert Plane.text.stride() == 1u64
+    assert Plane.controls.stride() == 64u64
+    assert Plane.names.stride() == 1u64
+    assert Plane.surfaces.stride() == 64u64
+    assert STRIDE_UNIFORMS == 16u64
+}
+
+test "header flags, surface flags, and control overlay bit match upstream values" {
+    assert FLAG_BUSY == 1u32
+    assert FLAG_RING == 2u32
+    assert FLAG_ANIMATING == 4u32
+    assert FLAG_HAS_DEADLINE == 8u32
+    assert FLAG_QUIT == 16u32
+    assert FLAG_HAS_FOCUS_VALUE == 32u32
+    assert FLAG_MODAL == 64u32
+    // abi.js: every FLAG_* is a distinct bit below the next free bit (128).
+    let flags = [FLAG_BUSY, FLAG_RING, FLAG_ANIMATING, FLAG_HAS_DEADLINE, FLAG_QUIT, FLAG_HAS_FOCUS_VALUE, FLAG_MODAL]
+    for i in 0u64..7u64 {
+        assert flags[i] == 1u32 << i.to_u32()
+    }
+    assert SURFACE_VISIBLE == 1u32
+    assert SURFACE_OVERLAY == 2u32
+    // CTRL_OVERLAY must stay out of the a11y flag range (checked, expanded, selected, disabled,
+    // selectable, read_only = 1..32) and fit the u8 `flags` field.
+    assert CTRL_OVERLAY == 128u8
+    assert CTRL_OVERLAY & 63u8 == 0u8
+}
+
+test "edit operation codes are contiguous, unique, and match FieldOperation order" {
+    assert EDIT_SELECT == 0u32
+    assert EDIT_TYPE == 1u32
+    assert EDIT_PASTE == 2u32
+    assert EDIT_BACKSPACE == 3u32
+    assert EDIT_FORWARD_DELETE == 4u32
+    assert EDIT_CUT == 5u32
+    assert EDIT_UNDO == 6u32
+    assert EDIT_REDO == 7u32
+    assert EDIT_COMMIT == 8u32
+    let ops = [EDIT_SELECT, EDIT_TYPE, EDIT_PASTE, EDIT_BACKSPACE, EDIT_FORWARD_DELETE, EDIT_CUT, EDIT_UNDO, EDIT_REDO, EDIT_COMMIT]
+    for i in 0u64..9u64 {
+        assert ops[i] == i.to_u32()
+    }
+}
+
+test "decode_wakeup collapses the flag pair into one legal state" {
+    match decode_wakeup(0u32, 0u64) {
+        .idle => ()
+        _ => assert false
+    }
+    match decode_wakeup(FLAG_RING, 123u64) {
+        .idle => ()
+        _ => assert false
+    }
+    match decode_wakeup(FLAG_BUSY | FLAG_HAS_DEADLINE, 5000000u64) {
+        .at { deadline_ns } => assert deadline_ns == 5000000u64
+        _ => assert false
+    }
+    match decode_wakeup(FLAG_BUSY | FLAG_ANIMATING, 5000000u64) {
+        .now => ()
+        _ => assert false
+    }
+    match decode_wakeup(FLAG_ANIMATING | FLAG_HAS_DEADLINE, 5000000u64) {
+        .now => ()
+        _ => assert false
+    }
+    match decode_wakeup(FLAG_QUIT | FLAG_ANIMATING | FLAG_HAS_DEADLINE, 5000000u64) {
+        .idle => ()
+        _ => assert false
+    }
+}
