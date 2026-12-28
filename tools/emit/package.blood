@@ -1,0 +1,5 @@
+Package {
+    name: "emit"
+    version: "0.1.0"
+    deps: [Dep { name: "uiweb", source: .Path { path: "../../packages/uiweb" } }]
+}

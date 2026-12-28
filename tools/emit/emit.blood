@@ -1,0 +1,11 @@
+/// Writes the generated browser bootstrap and HTML fixture from the Blood-side tables.
+/// Tooling, not deliverable: its output is the only JavaScript this repo has.
+namespace emit
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let dir = "fixtures/hello"
+    std.sys.write_text(std.path.join(dir, "bootstrap.js"), uiweb.bootstrap_js())?
+    std.sys.write_text(std.path.join(dir, "index.html"), uiweb.fixture_html())?
+    std.sys.Stdio.write_out("emit: wrote fixtures/hello/bootstrap.js and index.html\n")?
+    0u8
+}

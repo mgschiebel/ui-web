@@ -3,6 +3,11 @@ Config {
     allow_owners: ["github.com/mgschiebel/"]
     // `ui`/`ui.web` require FFI upstream; `uiweb` and the `hello` fixture are the wasm boundary.
     allow_ffi: ["ui", "ui.web", "uiweb", "hello"]
-    // The fixture's node smoke driver is dev-only tooling, not shipped source.
-    ignore: ["fixtures/hello/smoke.mjs"]
+    // Generated artifacts (emitted by tools/emit from pure-Blood source) and dev-only drivers.
+    ignore: [
+        "fixtures/hello/bootstrap.js",
+        "fixtures/hello/index.html",
+        "fixtures/hello/smoke.mjs",
+        "fixtures/hello/executor_smoke.mjs"
+    ]
 }

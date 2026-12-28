@@ -67,3 +67,33 @@ It asserts the module is import-free, then drives `open_surface -> step_surface 
 read_surface_quads -> read_surface_controls -> text_base -> close_surface`, checks the ABI word and
 plane counts, that the command stream opens with `SET_TRANSFORM`/`CLEAR`, and that a closed handle
 is rejected. `blood test` runs the same path natively from `fixtures/hello/hello_tests.blood`.
+
+## Generated bootstrap
+
+`packages/uiweb/bootstrap.blood` emits the whole browser side as text — `tools/emit` writes it:
+
+```sh
+blood build emit.main -o /tmp/emit && /tmp/emit      # writes fixtures/hello/{bootstrap.js,index.html}
+blood build fixtures/hello --target wasm32-unknown-unknown --emit cdylib -o fixtures/hello/hello.wasm
+```
+
+The emitted ES module is the only JavaScript this repo ships, and it is an artifact: delete it and
+`tools/emit` reproduces it byte for byte. It contains
+
+- an import-free wasm loader (`WebAssembly.Module.imports` must be empty) that owns the header,
+  command and text buffers and nothing else;
+- `execute(ctx, dv, base, words, text)` — the command table, one `switch` case per `cmd.blood` tag,
+  with the tag numbers, `CMD_WORDS`/`CMD_BYTES`, face table and event codes interpolated from the
+  Blood source (`default:` throws, so an unknown tag fails loudly);
+- `start({ wasm, canvas, onError })` — open, frame loop with wakeup scheduling (`FLAG_ANIMATING` →
+  `requestAnimationFrame`, `FLAG_HAS_DEADLINE` → `setTimeout`), `read_cmds`/`text_base` buffer
+  growth, `close_surface` on stop, and pointer/wheel/key listeners that forward `EV_*` codes.
+
+No layout, clip or paint decision lives in the emitted code: the executor formats colors
+(`rgba8` → CSS), substitutes font sizes into the face table and dispatches. Input payload mapping
+is marked provisional in the generated source until `ui.Window.input` is documented for hosts.
+
+`fixtures/hello/index.html` is the runnable fixture (serve the directory over HTTP so the module and
+wasm load), and `fixtures/hello/executor_smoke.mjs` runs the emitted executor in node against the
+built module with a recording context, asserting the transform, clear, fills, substituted fonts and
+the painted button label.
