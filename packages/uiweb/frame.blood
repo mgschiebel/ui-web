@@ -1,0 +1,113 @@
+/// Typed view over the serialized ABI v2 frame header (`HEADER_WORDS` `u32` words).
+///
+/// Ported from the header reads in `pkg/ui/web/js/window.js` (ui.web v0.0.25): the bootstrap, the
+/// renderer and the editor bridge all read counts, flags and the focused field's range through this
+/// module instead of indexing raw words.
+namespace uiweb
+
+/// One decoded frame header. Copied by value: 128 bytes per frame is free next to the planes.
+@derive(Copy)
+pub struct Frame {
+    priv words: [u32; 32]
+}
+
+/// Decodes the first `HEADER_WORDS` words of `src`.
+pub fn Frame.of(src: [u32]) -> Frame {
+    let words = [0u32; 32]
+    let n = if src.len() < HEADER_WORDS { src.len() } else { HEADER_WORDS }
+    let i = 0u64
+    while i < n {
+        words[i] = src[i]
+        i += 1u64
+    }
+    Frame { words: words }
+}
+
+/// Wire version; must equal `ABI_VERSION`.
+pub fn Frame.abi(f: Frame) -> u32 {
+    f.words[HEADER_ABI_WORD]
+}
+
+/// Raw `FLAG_*` bits.
+pub fn Frame.flags(f: Frame) -> u32 {
+    f.words[HEADER_FLAGS_WORD]
+}
+
+/// True when the frame carries `flag`.
+pub fn Frame.has(f: Frame, flag: u32) -> bool {
+    f.words[HEADER_FLAGS_WORD] & flag != 0u32
+}
+
+/// True when the window quit (`FLAG_QUIT`).
+pub fn Frame.quit(f: Frame) -> bool {
+    f.has(FLAG_QUIT)
+}
+
+/// True when the keyboard focus ring is visible; never set on a quit frame.
+pub fn Frame.ring(f: Frame) -> bool {
+    !f.quit() && f.has(FLAG_RING)
+}
+
+/// True when an input-blocking modal overlay is active; never set on a quit frame.
+pub fn Frame.modal(f: Frame) -> bool {
+    !f.quit() && f.has(FLAG_MODAL)
+}
+
+/// Next wakeup, decoded from the flag/deadline pair.
+pub fn Frame.wakeup(f: Frame) -> Wakeup {
+    decode_wakeup(f.words[HEADER_FLAGS_WORD], f.deadline_ns())
+}
+
+/// Focused node id, `0` when nothing holds focus.
+pub fn Frame.focus(f: Frame) -> u64 {
+    f.u64_at(HEADER_FOCUS_WORD)
+}
+
+/// Revision of the focused field's value.
+pub fn Frame.focus_rev(f: Frame) -> u64 {
+    f.u64_at(HEADER_FOCUS_REV_WORD)
+}
+
+/// Earliest timer deadline in nanoseconds.
+pub fn Frame.deadline_ns(f: Frame) -> u64 {
+    f.u64_at(HEADER_DEADLINE_WORD)
+}
+
+/// Focused field selection in UTF-8 bytes.
+pub fn Frame.selection_anchor(f: Frame) -> u32 {
+    f.words[HEADER_SELECTION_ANCHOR_WORD]
+}
+
+/// Focused field caret in UTF-8 bytes.
+pub fn Frame.selection_caret(f: Frame) -> u32 {
+    f.words[HEADER_SELECTION_CARET_WORD]
+}
+
+/// Glass layer count for the frame.
+pub fn Frame.glass_layers(f: Frame) -> u32 {
+    f.words[HEADER_GLASS_LAYERS_WORD]
+}
+
+/// Glyph layer count for the frame.
+pub fn Frame.glyph_layers(f: Frame) -> u32 {
+    f.words[HEADER_GLYPH_LAYERS_WORD]
+}
+
+/// Item count (`text` and `names` are byte counts) of `p`.
+pub fn Frame.count(f: Frame, p: Plane) -> u32 {
+    f.words[p.header_word()]
+}
+
+/// `(offset, length)` of the focused field's value inside the `text` plane, when present.
+pub fn Frame.focus_value_range(f: Frame) -> Option<(u32, u32)> {
+    if f.quit() || !f.has(FLAG_HAS_FOCUS_VALUE) {
+        .None
+    } else {
+        .Some((f.words[HEADER_FOCUS_VALUE_AT_WORD], f.words[HEADER_FOCUS_VALUE_LEN_WORD]))
+    }
+}
+
+/// Little-endian `u64` from the word pair at `word` (low half first).
+priv fn Frame.u64_at(f: Frame, word: u64) -> u64 {
+    f.words[word].to_u64() | (f.words[word + 1u64].to_u64() << 32u64)
+}

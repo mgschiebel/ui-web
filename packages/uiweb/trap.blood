@@ -1,0 +1,56 @@
+/// wasm32 trap record decoding.
+///
+/// Ported from `pkg/ui/web/js/trap.js` (ui.web v0.0.25). The runtime leaves a 16-byte record at
+/// `__blood_last_trap = { i32 kind, i32 expr_id, ptr fn_name_or_id, i32 fn_len }`; the bootstrap
+/// reads it after a `WebAssembly.RuntimeError` and formats a message an operator can act on.
+namespace uiweb
+
+/// One decoded trap record.
+@derive(Copy, Eq)
+pub struct Trap {
+    kind: u32
+    expr_id: u32
+    fn_ptr: u32
+    fn_len: u32
+}
+
+/// Decodes the 16-byte record at the start of `record`; `.None` when it is short or empty.
+pub fn decode_trap(record: [u8]) -> Option<Trap> {
+    if record.len() < 16u64 { return .None }
+    .Some(Trap {
+        kind: word_at(record, 0u64)
+        expr_id: word_at(record, 4u64)
+        fn_ptr: word_at(record, 8u64)
+        fn_len: word_at(record, 12u64)
+    })
+}
+
+/// True when the record carries nothing to report (`trap.js` treats an all-zero record as absent).
+pub fn Trap.is_empty(t: Trap) -> bool {
+    t.kind == 0u32 && t.expr_id == 0u32 && t.fn_ptr == 0u32 && t.fn_len == 0u32
+}
+
+/// Human-readable trap message; `fn_name` is the function name the record points at, or `""`.
+pub fn Trap.format(t: Trap, fn_name: str) -> str {
+    let msg = "Blood Wasm trap kind="
+    std.text.push_u64(mut msg, t.kind.to_u64())
+    msg.push(" expr=")
+    std.text.push_u64(mut msg, t.expr_id.to_u64())
+    if fn_name.len() > 0u64 {
+        msg.push(" in ")
+        msg.push(fn_name)
+    } else if t.fn_ptr != 0u32 {
+        msg.push(" (fn #")
+        std.text.push_u64(mut msg, t.fn_ptr.to_u64())
+        msg.push(")")
+    }
+    msg
+}
+
+/// Little-endian `u32` at byte `off` of `d`.
+priv fn word_at(d: [u8], off: u64) -> u32 {
+    d[off].to_u32()
+        | (d[off + 1u64].to_u32() << 8u32)
+        | (d[off + 2u64].to_u32() << 16u32)
+        | (d[off + 3u64].to_u32() << 24u32)
+}

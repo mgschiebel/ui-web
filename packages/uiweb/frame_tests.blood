@@ -1,0 +1,99 @@
+/// Conformance tests for the frame header decoder (`frame.blood`) and trap decoder (`trap.blood`).
+namespace uiweb
+
+test "frame accessors read the documented header words" {
+    let words = [0u32; 32]
+    words[0] = ABI_VERSION
+    words[1] = FLAG_RING | FLAG_HAS_FOCUS_VALUE | FLAG_MODAL | FLAG_BUSY | FLAG_HAS_DEADLINE
+    words[2] = 7u32
+    words[10] = 33u32
+    // focus = 0x0000_0001_0000_0005 (low word first)
+    words[14] = 5u32
+    words[15] = 1u32
+    words[16] = 1000u32
+    words[18] = 4u32
+    words[19] = 9u32
+    words[20] = 2u32
+    words[21] = 3u32
+    words[22] = 4294967295u32
+    words[23] = 4294967295u32
+    words[24] = 40u32
+    words[25] = 5u32
+    let f = Frame.of(words)
+    assert f.abi() == ABI_VERSION
+    assert f.count(Plane.quads) == 7u32
+    assert f.count(Plane.text) == 33u32
+    assert f.count(Plane.surfaces) == 0u32
+    assert f.focus() == 4294967301u64
+    assert f.focus_rev() == 18446744073709551615u64
+    assert f.deadline_ns() == 1000u64
+    assert f.selection_anchor() == 4u32
+    assert f.selection_caret() == 9u32
+    assert f.glass_layers() == 2u32
+    assert f.glyph_layers() == 3u32
+    assert f.ring()
+    assert f.modal()
+    assert !f.quit()
+    match f.wakeup() {
+        .at { deadline_ns } => assert deadline_ns == 1000u64
+        _ => assert false
+    }
+    match f.focus_value_range() {
+        .Some(range) => {
+            let (at, len) = range
+            assert at == 40u32
+            assert len == 5u32
+        }
+        .None => assert false
+    }
+}
+
+test "quit suppresses the ring, modal and focus-value reads" {
+    let words = [0u32; 32]
+    words[1] = FLAG_QUIT | FLAG_RING | FLAG_MODAL | FLAG_HAS_FOCUS_VALUE | FLAG_ANIMATING
+    words[24] = 1u32
+    words[25] = 2u32
+    let f = Frame.of(words)
+    assert f.quit()
+    assert !f.ring()
+    assert !f.modal()
+    assert f.focus_value_range() is .None
+    match f.wakeup() {
+        .idle => ()
+        _ => assert false
+    }
+}
+
+test "a short header decodes with the missing words zeroed" {
+    let f = Frame.of([ABI_VERSION])
+    assert f.abi() == ABI_VERSION
+    assert f.count(Plane.quads) == 0u32
+    assert !f.quit()
+    assert f.focus() == 0u64
+    match f.focus_value_range() {
+        .None => ()
+        _ => assert false
+    }
+}
+
+test "trap records decode and format like the JS original" {
+    let record = [0u8; 16]
+    record[0] = 1u8
+    record[4] = 42u8
+    let trap = decode_trap(record)
+    let .Some(t) = trap else { assert false; return }
+    assert !t.is_empty()
+    assert t.format("") == "Blood Wasm trap kind=1 expr=42"
+    assert t.format("draw") == "Blood Wasm trap kind=1 expr=42 in draw"
+
+    let named = [0u8; 16]
+    named[8] = 7u8
+    let .Some(with_fn) = decode_trap(named) else { assert false; return }
+    assert with_fn.format("") == "Blood Wasm trap kind=0 expr=0 (fn #7)"
+
+    // An all-zero record carries nothing, and a short one is not a record at all.
+    let zero = [0u8; 16]
+    let .Some(empty) = decode_trap(zero) else { assert false; return }
+    assert empty.is_empty()
+    assert decode_trap([0u8; 4]) is .None
+}

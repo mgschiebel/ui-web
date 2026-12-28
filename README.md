@@ -7,8 +7,12 @@ Status: pre-alpha scaffold, part of the pure-Blood Skaldsaga ecosystem. See the 
 ## Layout
 
 - `workspace.blood` — workspace pinned to Blood toolchain `0.0.25`
-- `packages/uiweb/` — the port: `abi.blood` (ABI v2 wire contract), `window.blood` (host lifecycle
-  over `ui.web.Surface`), `editor.blood` (field-editor bridge), each with `*_tests.blood`
+- `packages/uiweb/` — the port, each module with its `*_tests.blood`:
+  - `abi.blood` — ABI v2 wire contract (header words, planes, strides, flags, edit codes)
+  - `frame.blood` — typed decoder for the serialized frame header
+  - `window.blood` — host lifecycle over `ui.web.Surface` (open, step + header write, edit)
+  - `editor.blood` — field-editor bridge (grapheme splices, UTF-16/UTF-8 selection, IME)
+  - `trap.blood` — wasm32 trap record decoding and message formatting
 - `docs/abi-v2.md` — the wire contract in prose: 32-word header, 12 planes, record strides and code tables
 
 The only non-Blood artifact this repo may ship is the minimal generated browser bootstrap.
