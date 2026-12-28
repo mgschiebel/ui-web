@@ -208,3 +208,15 @@ protocol is complete and the remaining gap is that the draw pass after delivery 
 `App`, not the hot-box state the debug export reads — narrowed to the fixture's take/drain/put order
 around `s.app`, not to `uiweb.Bridge` or the fetch path (`uiweb.Bridge` is unit tested and
 `bridge_smoke.mjs` asserts queue, stub fetch, delivery and app state).
+
+### Painted-run evidence
+
+Reading the *runs* plane instead of the text plane settles it: on the frame after delivery the
+painted runs are `["Arm", "Fetch", "Name"...]` (the pre-delivery declarations), while `app_name`
+reads back `"fetched body"` from the same hot box. So the box holds the delivered state and the
+draw pass paints the pre-delivery app: the stale copy is on the fixture's step path
+(`try_box_take` → `surface.step(mut s.app)` → `defer box_put`), not in the bridge or the fetch path.
+
+`bridge_smoke.mjs` therefore asserts the bridge end to end at the state level and stops there; the
+painted assertion is a separate, open question about how the app reaches `Surface.step` and gets the
+tag when it is answered.
