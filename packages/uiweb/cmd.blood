@@ -1,0 +1,208 @@
+/// Device-independent draw-command records and their builder.
+///
+/// Blood decides everything about a frame (order, clipping, shadows, colors, which layer) and
+/// appends fixed-size records here; the generated bootstrap is a dispatch table from tag to
+/// `CanvasRenderingContext2D` call with no decisions of its own. See `docs/host-boundary.md`.
+namespace uiweb
+
+/// Words per command: tag, two colors, eight floats, one reserved word.
+pub const CMD_WORDS: u64 = 12u64
+/// Bytes per command, matching `CMD_WORDS`.
+pub const CMD_BYTES: u64 = 48u64
+
+/// Applies the device-pixel transform: `f0` = scale.
+pub const CMD_SET_TRANSFORM: u32 = 0u32
+/// `clearRect(f0, f1, f2, f3)`.
+pub const CMD_CLEAR: u32 = 1u32
+pub const CMD_SAVE: u32 = 2u32
+pub const CMD_RESTORE: u32 = 3u32
+/// Resets alpha, composite, shadow, filter and dash state.
+pub const CMD_RESET_PAINT: u32 = 4u32
+/// `rect(f0..f3)` then `clip()`.
+pub const CMD_CLIP_RECT: u32 = 5u32
+/// `roundRect(f0..f3, f4..f7)` then `clip()`.
+pub const CMD_CLIP_ROUND_RECT: u32 = 6u32
+/// `clip()` against the current path.
+pub const CMD_CLIP_PATH: u32 = 7u32
+/// `beginPath()` then `roundRect(f0..f3, f4..f7)`.
+pub const CMD_PATH_ROUND_RECT: u32 = 8u32
+/// `fill()` the current path with the current fill style.
+pub const CMD_FILL: u32 = 9u32
+/// Fill style from packed rgba in `c0`.
+pub const CMD_FILL_STYLE: u32 = 10u32
+/// Linear gradient `(f0,f1)-(f2,f3)` from `c0` to `c1`.
+pub const CMD_FILL_STYLE_LINEAR: u32 = 11u32
+/// Shadow from packed rgba `c0`, `f0` = blur, `f1` = dx, `f2` = dy.
+pub const CMD_SHADOW: u32 = 12u32
+/// Stroke the current path: `c0` = packed rgba, `f0` = line width.
+pub const CMD_STROKE: u32 = 13u32
+
+/// Append-only command buffer.
+pub struct CmdBuf {
+    priv words: Vec<u32> = []
+}
+
+pub fn CmdBuf.new() -> CmdBuf {
+    CmdBuf { words: Vec.new<u32>() }
+}
+
+/// Number of commands written.
+pub fn CmdBuf.len(c: CmdBuf) -> u64 {
+    c.words.len() / CMD_WORDS
+}
+
+pub fn CmdBuf.is_empty(c: CmdBuf) -> bool {
+    c.words.len() == 0u64
+}
+
+/// Copies the command words into `out`; returns the number written, or the required length when
+/// `out` is too small (the export layer's convention).
+pub fn CmdBuf.copy_into(c: CmdBuf, mut out: [u32]) -> u64 {
+    let n = c.words.len()
+    if out.len() < n { return n }
+    let i = 0u64
+    while i < n {
+        out[i] = c.words[i]
+        i += 1u64
+    }
+    n
+}
+
+/// Word `i` of the buffer.
+pub fn CmdBuf.word(c: CmdBuf, i: u64) -> u32 {
+    c.words[i]
+}
+
+/// Tag of command `i`.
+pub fn CmdBuf.tag(c: CmdBuf, i: u64) -> u32 {
+    c.words[i * CMD_WORDS]
+}
+
+/// Float payload `slot` (0..7) of command `i` as raw IEEE-754 bits, which is how the bootstrap
+/// reads it (`DataView.getFloat32`).
+pub fn CmdBuf.bits(c: CmdBuf, i: u64, slot: u64) -> u32 {
+    c.words[i * CMD_WORDS + 3u64 + slot]
+}
+
+/// Color payload `slot` (0 or 1) of command `i`.
+pub fn CmdBuf.color(c: CmdBuf, i: u64, slot: u64) -> u32 {
+    c.words[i * CMD_WORDS + 1u64 + slot]
+}
+
+pub fn CmdBuf.clear_all(mut c: CmdBuf) -> () {
+    c.words.clear()
+}
+
+/// `setTransform(scale, 0, 0, scale, 0, 0)`.
+pub fn CmdBuf.transform(mut c: CmdBuf, scale: f32) -> () {
+    c.push_tagged(CMD_SET_TRANSFORM, 0u32, 0u32, scale, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+/// `clearRect(x, y, w, h)`.
+pub fn CmdBuf.clear(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32) -> () {
+    c.push_tagged(CMD_CLEAR, 0u32, 0u32, x, y, w, h, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.save(mut c: CmdBuf) -> () {
+    c.push_tagged(CMD_SAVE, 0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.restore(mut c: CmdBuf) -> () {
+    c.push_tagged(CMD_RESTORE, 0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.reset_paint(mut c: CmdBuf) -> () {
+    c.push_tagged(CMD_RESET_PAINT, 0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.clip_rect(mut c: CmdBuf, x: f32, y: f32, w: f32, h: f32) -> () {
+    c.push_tagged(CMD_CLIP_RECT, 0u32, 0u32, x, y, w, h, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.clip_round_rect(
+    mut c: CmdBuf,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r0: f32,
+    r1: f32,
+    r2: f32,
+    r3: f32,
+) -> () {
+    c.push_tagged(CMD_CLIP_ROUND_RECT, 0u32, 0u32, x, y, w, h, r0, r1, r2, r3)
+}
+
+pub fn CmdBuf.clip_path(mut c: CmdBuf) -> () {
+    c.push_tagged(CMD_CLIP_PATH, 0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.path_round_rect(
+    mut c: CmdBuf,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+    r0: f32,
+    r1: f32,
+    r2: f32,
+    r3: f32,
+) -> () {
+    c.push_tagged(CMD_PATH_ROUND_RECT, 0u32, 0u32, x, y, w, h, r0, r1, r2, r3)
+}
+
+pub fn CmdBuf.fill(mut c: CmdBuf) -> () {
+    c.push_tagged(CMD_FILL, 0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.fill_style(mut c: CmdBuf, rgba: u32) -> () {
+    c.push_tagged(CMD_FILL_STYLE, rgba, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.fill_style_linear(
+    mut c: CmdBuf,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    from: u32,
+    to: u32,
+) -> () {
+    c.push_tagged(CMD_FILL_STYLE_LINEAR, from, to, x0, y0, x1, y1, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.shadow(mut c: CmdBuf, rgba: u32, blur: f32, dx: f32, dy: f32) -> () {
+    c.push_tagged(CMD_SHADOW, rgba, 0u32, blur, dx, dy, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.stroke(mut c: CmdBuf, rgba: u32, width: f32) -> () {
+    c.push_tagged(CMD_STROKE, rgba, 0u32, width, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+priv fn CmdBuf.push_tagged(
+    mut c: CmdBuf,
+    tag: u32,
+    c0: u32,
+    c1: u32,
+    f0: f32,
+    f1: f32,
+    f2: f32,
+    f3: f32,
+    f4: f32,
+    f5: f32,
+    f6: f32,
+    f7: f32,
+) -> () {
+    c.words.push(tag)
+    c.words.push(c0)
+    c.words.push(c1)
+    c.words.push(f0.to_bits())
+    c.words.push(f1.to_bits())
+    c.words.push(f2.to_bits())
+    c.words.push(f3.to_bits())
+    c.words.push(f4.to_bits())
+    c.words.push(f5.to_bits())
+    c.words.push(f6.to_bits())
+    c.words.push(f7.to_bits())
+    c.words.push(0u32)
+}

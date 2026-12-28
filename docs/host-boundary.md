@@ -43,3 +43,11 @@ glyph-atlas package lands in Blood that the host can reuse.
 Any logic that can be decided without touching the DOM or the canvas belongs in Blood, including
 culling, clip resolution, band ordering, snapshot invalidation and scheduling. A bootstrap file that
 starts making layout, paint or scheduling decisions is a bug in this boundary.
+
+## Command records
+
+`packages/uiweb/cmd.blood` holds the vocabulary: 12 `u32` words per command (tag, two packed rgba
+colors, eight float payloads as IEEE-754 bits, one reserved word), with tags for the transform,
+clear, save/restore, paint reset, rect and rounded-rect clips, clip-to-current-path, rounded-rect
+path, fill, solid and two-stop linear fill styles, shadow and stroke. `packages/uiweb/render.blood`
+emits them for the quad plane; the executor reads colors as `r<<24|g<<16|b<<8|a`.

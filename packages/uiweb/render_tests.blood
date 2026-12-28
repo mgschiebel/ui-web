@@ -1,0 +1,319 @@
+/// Oracle tests for the quad paint path in `render.blood`, lifted from `window_render_test.js`
+/// (ui.web v0.0.25): interleaved layer order, band ordering with indexed clips, gradient and
+/// shadow-kind rules, the clear-fill shadow shift, and color decoding.
+namespace uiweb
+
+priv fn halves(a: f32, b: f32, c: f32, d: f32) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([a.to_f16(), b.to_f16(), c.to_f16(), d.to_f16()])
+}
+
+priv fn rect4(a: f32, b: f32, c: f32, d: f32) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([a, b, c, d])
+}
+
+priv fn quad(x: f32, y: f32, w: f32, h: f32, flags: u32) -> ui.engine.QuadInst {
+    ui.engine.QuadInst {
+        rect: rect4(x, y, w, h)
+        clip: rect4(0.0, 0.0, 0.0, 0.0)
+        kind: ui.engine.QUAD_RECT
+        flags: flags
+        radii: halves(0.0, 0.0, 0.0, 0.0)
+        border: halves(0.0, 0.0, 0.0, 0.0)
+        fill: halves(0.2, 0.2, 0.2, 1.0)
+        second_ink: halves(0.0, 0.0, 0.0, 1.0)
+        shadow: halves(0.0, 0.0, 0.0, 0.0)
+    }
+}
+
+/// Float payload bits of `v`.
+priv fn f_bits(v: f32) -> u32 {
+    v.to_bits()
+}
+
+/// x of every painted round-rect path, in emission order, as float bits.
+priv fn painted_x(c: CmdBuf) -> Vec<u32> {
+    let xs = Vec.new<u32>()
+    let i = 0u64
+    while i < c.len() {
+        if c.tag(i) == CMD_PATH_ROUND_RECT { xs.push(c.bits(i, 0u64)) }
+        i += 1u64
+    }
+    xs
+}
+
+/// Index of the first command with `tag`, or -1.
+priv fn find_tag(c: CmdBuf, tag: u32) -> i64 {
+    let i = 0u64
+    while i < c.len() {
+        if c.tag(i) == tag { return i.to_i64() }
+        i += 1u64
+    }
+    -1i64
+}
+
+test "interleaved overlay and base quads paint base first, each layer in list order" {
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(4u64)
+    quads.push(quad(10.0, 0.0, 10.0, 10.0, ui.engine.QUAD_OVERLAY))
+    quads.push(quad(20.0, 0.0, 10.0, 10.0, 0u32))
+    quads.push(quad(30.0, 0.0, 10.0, 10.0, ui.engine.QUAD_OVERLAY))
+    quads.push(quad(40.0, 0.0, 10.0, 10.0, 0u32))
+    let clips = Vec.new<ui.engine.ClipRect>()
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), .None, .None, 100.0, 100.0, 1.0, true)
+    let xs = painted_x(cmds)
+    assert xs.len() == 4u64
+    assert xs[0u64] == f_bits(20.0)
+    assert xs[1u64] == f_bits(40.0)
+    assert xs[2u64] == f_bits(10.0)
+    assert xs[3u64] == f_bits(30.0)
+    // The pass opens with the device transform and the clear, before the per-quad saves.
+    assert cmds.tag(0u64) == CMD_SET_TRANSFORM
+    assert cmds.bits(0u64, 0u64) == f_bits(1.0)
+    assert cmds.tag(1u64) == CMD_CLEAR
+    assert cmds.tag(2u64) == CMD_SAVE
+}
+
+test "bands ascend per layer and out-of-range indexed clips are dropped" {
+    let shift = ui.engine.QUAD_OVERLAY_BAND_SHIFT
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(8u64)
+    quads.push(quad(20.0, 0.0, 10.0, 10.0, 2u32 << shift))
+    quads.push(quad(60.0, 0.0, 10.0, 10.0, ui.engine.QUAD_OVERLAY | (1u32 << shift) | ui.engine.QUAD_CLIP_INDEX))
+    quads.push(quad(10.0, 0.0, 10.0, 10.0, 1u32 << shift))
+    quads.push(quad(30.0, 0.0, 10.0, 10.0, 2u32 << shift))
+    quads.push(quad(70.0, 0.0, 10.0, 10.0, ui.engine.QUAD_OVERLAY | (1u32 << shift)))
+    quads.push(quad(40.0, 0.0, 10.0, 10.0, (1u32 << shift) | ui.engine.QUAD_CLIP_INDEX | (1u32 << 16u32)))
+    quads.push(quad(80.0, 0.0, 10.0, 10.0, ui.engine.QUAD_OVERLAY | (2u32 << shift)))
+    quads.push(quad(5.0, 0.0, 10.0, 10.0, 0u32))
+    let clips = Vec.with_capacity<ui.engine.ClipRect>(1u64)
+    clips.push(ui.engine.ClipRect { rect: rect4(1.0, 2.0, 100.0, 100.0), radii: rect4(0.0, 0.0, 0.0, 0.0) })
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), .None, .None, 200.0, 100.0, 1.0, true)
+    let xs = painted_x(cmds)
+    assert xs.len() == 7u64
+    assert xs[0u64] == f_bits(5.0)
+    assert xs[1u64] == f_bits(10.0)
+    assert xs[2u64] == f_bits(20.0)
+    assert xs[3u64] == f_bits(30.0)
+    assert xs[4u64] == f_bits(60.0)
+    assert xs[5u64] == f_bits(70.0)
+    assert xs[6u64] == f_bits(80.0)
+    // The overlay quad in band 1 is clipped by clip slot 0.
+    let clip_at = find_tag(cmds, CMD_CLIP_RECT)
+    assert clip_at >= 0i64
+    let ci = clip_at.to_u64()
+    assert cmds.bits(ci, 0u64) == f_bits(1.0)
+    assert cmds.bits(ci, 1u64) == f_bits(2.0)
+    assert cmds.bits(ci, 2u64) == f_bits(100.0)
+    assert cmds.bits(ci, 3u64) == f_bits(100.0)
+}
+
+test "gradients use untransformed coordinates and only rects cast shadows" {
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(4u64)
+    let gradient = quad(0.0, 0.0, 80.0, 20.0, 0u32)
+    gradient.kind = ui.engine.QUAD_GRADIENT
+    gradient.fill = halves(1.0, 0.0, 0.0, 1.0)
+    gradient.second_ink = halves(0.0, 0.0, 1.0, 1.0)
+    gradient.shadow = halves(0.0, 0.0, 0.0, 0.0)
+    gradient.border = halves(1.0, 0.0, 0.0, 0.0)
+    quads.push(gradient)
+    let glass = quad(100.0, 0.0, 20.0, 20.0, 0u32)
+    glass.kind = ui.engine.QUAD_GLASS
+    glass.shadow = halves(1.0, 0.5, 0.5, 1.0)
+    quads.push(glass)
+    let glow = quad(130.0, 0.0, 20.0, 20.0, 0u32)
+    glow.kind = ui.engine.QUAD_GLOW
+    glow.shadow = halves(0.45, 0.0, 0.0, 1.0)
+    quads.push(glow)
+    let bordered = quad(160.0, 0.0, 40.0, 20.0, 0u32)
+    bordered.border = halves(2.0, 0.0, 0.0, 0.0)
+    bordered.second_ink = halves(0.0, 1.0, 0.0, 1.0)
+    bordered.shadow = halves(8.0, 4.0, 0.0, 0.5)
+    quads.push(bordered)
+    let clips = Vec.new<ui.engine.ClipRect>()
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), .None, .None, 220.0, 40.0, 2.0, true)
+    // Horizontal gradient across the quad's own width, in points (the transform scales it).
+    let lin = find_tag(cmds, CMD_FILL_STYLE_LINEAR)
+    assert lin >= 0i64
+    let li = lin.to_u64()
+    assert cmds.bits(li, 0u64) == f_bits(0.0)
+    assert cmds.bits(li, 1u64) == f_bits(0.0)
+    assert cmds.bits(li, 2u64) == f_bits(80.0)
+    assert cmds.bits(li, 3u64) == f_bits(0.0)
+    assert cmds.color(li, 0u64) == pack_rgba(255u32, 0u32, 0u32, 255u32)
+    assert cmds.color(li, 1u64) == pack_rgba(0u32, 0u32, 255u32, 255u32)
+    // Exactly one shadow in the whole frame: the rect's, scaled by the device ratio.
+    let shadows = 0u64
+    let i = 0u64
+    while i < cmds.len() {
+        if cmds.tag(i) == CMD_SHADOW {
+            shadows += 1u64
+            assert cmds.bits(i, 0u64) == f_bits(16.0)
+            assert cmds.bits(i, 2u64) == f_bits(8.0)
+            assert cmds.color(i, 0u64) == pack_rgba(0u32, 0u32, 0u32, 128u32)
+        }
+        i += 1u64
+    }
+    assert shadows == 1u64
+    // The bordered quad strokes with its second ink at twice the border width.
+    let stroke = find_tag(cmds, CMD_STROKE)
+    assert stroke >= 0i64
+    let si = stroke.to_u64()
+    assert cmds.bits(si, 0u64) == f_bits(4.0)
+    assert cmds.color(si, 0u64) == pack_rgba(0u32, 255u32, 0u32, 255u32)
+}
+
+test "a clear fill casts its shadow offscreen without moving the visible stroke" {
+    let q = quad(20.0, 10.0, 40.0, 24.0, 0u32)
+    q.clip = rect4(0.0, 0.0, 100.0, 80.0)
+    q.radii = halves(4.0, 6.0, 8.0, 10.0)
+    q.border = halves(1.0, 0.0, 0.0, 0.0)
+    q.fill = halves(0.0, 0.0, 0.0, 0.0)
+    q.second_ink = halves(0.0, 1.0, 0.0, 1.0)
+    q.shadow = halves(8.0, 4.0, 0.0, 0.5)
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(1u64)
+    quads.push(q)
+    let clips = Vec.new<ui.engine.ClipRect>()
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), .None, .None, 100.0, 80.0, 1.5, true)
+    let xs = painted_x(cmds)
+    // Shift = ceil(max(0,20) + 40 + 8*4 + 64) + 4096 = 4252, so the shadow caster sits offscreen and
+    // the stroke path is re-emitted at the quad's own x.
+    assert xs.len() == 2u64
+    assert xs[0u64] == f_bits(-4232.0)
+    assert xs[1u64] == f_bits(20.0)
+    let shadow = find_tag(cmds, CMD_SHADOW)
+    assert shadow >= 0i64
+    let si = shadow.to_u64()
+    assert cmds.bits(si, 0u64) == f_bits(12.0)
+    assert cmds.bits(si, 1u64) == f_bits(6378.0)
+    assert cmds.bits(si, 2u64) == f_bits(6.0)
+    assert cmds.color(si, 0u64) == pack_rgba(0u32, 0u32, 0u32, 128u32)
+    // The caster fills opaque black so the canvas keeps the shadow alpha, while the quad's own fill
+    // stays transparent.
+    let black = false
+    let fill_styles = 0u64
+    let k = 0u64
+    while k < cmds.len() {
+        if cmds.tag(k) == CMD_FILL_STYLE {
+            fill_styles += 1u64
+            if cmds.color(k, 0u64) == pack_rgba(0u32, 0u32, 0u32, 255u32) { black = true }
+        }
+        k += 1u64
+    }
+    assert black
+    assert fill_styles == 2u64
+    // The inline clip is a plain rect and the stroke clips to its own round path.
+    assert find_tag(cmds, CMD_CLIP_RECT) >= 0i64
+    assert find_tag(cmds, CMD_CLIP_PATH) >= 0i64
+    assert find_tag(cmds, CMD_STROKE) >= 0i64
+}
+
+test "only a truly transparent fill takes the clear-shadow path" {
+    let q = quad(20.0, 10.0, 40.0, 24.0, 0u32)
+    q.fill = halves(0.0, 0.0, 0.0, 0.0009)
+    q.shadow = halves(8.0, 4.0, 0.0, 0.5)
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(1u64)
+    quads.push(q)
+    let clips = Vec.new<ui.engine.ClipRect>()
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), .None, .None, 100.0, 80.0, 2.0, true)
+    let xs = painted_x(cmds)
+    assert xs.len() == 1u64
+    assert xs[0u64] == f_bits(20.0)
+    let shadow = find_tag(cmds, CMD_SHADOW)
+    assert shadow >= 0i64
+    assert cmds.bits(shadow.to_u64(), 1u64) == f_bits(0.0)
+}
+
+test "a clear-shadow caster that rounds back onscreen keeps only its stroke" {
+    let q = quad(1e20, 10.0, 40.0, 24.0, 0u32)
+    q.border = halves(1.0, 0.0, 0.0, 0.0)
+    q.fill = halves(0.0, 0.0, 0.0, 0.0)
+    q.second_ink = halves(0.0, 1.0, 0.0, 1.0)
+    q.shadow = halves(8.0, 4.0, 0.0, 0.5)
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(1u64)
+    quads.push(q)
+    let clips = Vec.new<ui.engine.ClipRect>()
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), .None, .None, 100.0, 80.0, 1.5, true)
+    let xs = painted_x(cmds)
+    assert xs.len() == 1u64
+    assert xs[0u64] > f_bits(9.0e19)
+    assert find_tag(cmds, CMD_SHADOW) < 0i64
+    assert find_tag(cmds, CMD_STROKE) >= 0i64
+}
+
+test "premultiplied half colors decode to straight sRGB and transparent" {
+    // Linear premultiplied (0.5, 0.25, 0.0) at alpha 0.5 -> (1.0, 0.5, 0.0) linear -> sRGB bytes.
+    let c = premul_rgba(std.simd.f16x4.to_array(halves(0.5, 0.25, 0.0, 0.5)))
+    assert c == pack_rgba(255u32, 188u32, 0u32, 128u32)
+    // Zero, negative and non-finite alpha are all transparent.
+    assert premul_rgba(std.simd.f16x4.to_array(halves(0.0, 0.0, 0.0, 0.0))) == 0u32
+    assert premul_rgba(std.simd.f16x4.to_array(halves(0.5, 0.5, 0.5, -1.0))) == 0u32
+    // Out-of-gamut channels clamp instead of overflowing.
+    assert premul_rgba(std.simd.f16x4.to_array(halves(4.0, 0.0, 0.0, 1.0))) == pack_rgba(255u32, 0u32, 0u32, 255u32)
+}
+
+priv fn dummy_node() -> ui.engine.A11yNode {
+    ui.engine.A11yNode {
+        id: 0u64
+        parent: 0u64
+        x: 0.0
+        y: 0.0
+        w: 0.0
+        h: 0.0
+        label_at: 0u32
+        label_len: 0u32
+        value_at: 0u32
+        value_len: 0u32
+        pos_in_set: 0u32
+        set_size: 0u32
+        role: 0u8
+        flags: 0u8
+        reserved: 0u16
+        pad: 0u32
+    }
+}
+
+test "a stepped frame renders its quads into the command list" {
+    let h = Host.open(RowApp { rows: 3u64 }, 400.0, 300.0, false)
+    let header = [0u32; 32]
+    assert h.step(1_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut header) == 1u32
+    let f = Frame.of(header)
+    assert f.abi() == ABI_VERSION
+    assert !f.quit()
+    let surface = h.surface()
+    // Size each plane buffer to its header count, then copy the frame out.
+    let quads = Vec.filled<ui.engine.QuadInst>(f.count(Plane.quads).to_u64(), quad(0.0, 0.0, 0.0, 0.0, 0u32))
+    let clips = Vec.filled<ui.engine.ClipRect>(f.count(Plane.clips).to_u64(), ui.engine.ClipRect {
+        rect: rect4(0.0, 0.0, 0.0, 0.0)
+        radii: rect4(0.0, 0.0, 0.0, 0.0)
+    })
+    let controls = Vec.filled<ui.engine.A11yNode>(f.count(Plane.controls).to_u64(), dummy_node())
+    assert surface.copy_quads(mut quads) == f.count(Plane.quads)
+    assert surface.copy_clips(mut clips) == f.count(Plane.clips)
+    assert surface.copy_controls(mut controls) == f.count(Plane.controls)
+    let (field, pointer) = suppression_targets(f.focus(), controls.view_of(), false)
+    let cmds = CmdBuf.new()
+    paint_quads(mut cmds, quads.view_of(), clips.view_of(), field, pointer, 400.0, 300.0, 1.0, true)
+    assert cmds.tag(0u64) == CMD_SET_TRANSFORM
+    assert cmds.tag(1u64) == CMD_CLEAR
+    // An unfocused frame paints every quad exactly once (no suppressed marks, no clear shadows on
+    // this surface), inside the viewport, with at least one opaque fill.
+    let xs = painted_x(cmds)
+    assert xs.len() == quads.len()
+    let i = 0u64
+    while i < xs.len() {
+        assert xs[i] < f_bits(400.0)
+        i += 1u64
+    }
+    assert find_tag(cmds, CMD_FILL) >= 0i64
+    let opaque = false
+    i = 0u64
+    while i < cmds.len() {
+        if cmds.tag(i) == CMD_FILL_STYLE && (cmds.color(i, 0u64) & 0xffu32) != 0u32 { opaque = true }
+        i += 1u64
+    }
+    assert opaque
+}
