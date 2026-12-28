@@ -1,0 +1,412 @@
+/// Field-editor bridge: DOM `<input>` selection is UTF-16, Blood works in UTF-8 bytes.
+///
+/// Ported from `pkg/ui/web/js/editor.js` (ui.web v0.0.25). The JS original mutates the DOM
+/// element directly; here every entry point returns a `Step` the bootstrap applies, so the state
+/// machine is pure and testable headlessly. The bootstrap owns the element (native clipboard, drag
+/// selection, autocorrect and preedit stay browser-native) and must skip no-op writes: a
+/// `DomPatch.value` is declarative, and only the committed range mutates Blood.
+namespace uiweb
+
+/// Selection the bootstrap must apply to the element, in UTF-16 units.
+@derive(Copy, Eq)
+pub struct Selection {
+    anchor: u32
+    caret: u32
+    backward: bool
+}
+
+/// Declarative element update; the bootstrap ignores fields it does not need.
+pub struct DomPatch {
+    value: Option<str>
+    selection: Option<Selection>
+}
+
+/// One committed edit routed into `ui.web.Surface.edit` (UTF-8 byte offsets).
+pub struct Edit {
+    op: u32
+    anchor: u32
+    caret: u32
+    text: str
+    rev: u64
+}
+
+/// What the bootstrap must do after an editor entry point.
+pub enum Step {
+    /// Nothing to do.
+    idle
+    /// Apply `patch` to the element.
+    patch { patch: DomPatch }
+    /// Send `edit` to the surface with the element's current value (applied on success).
+    edit { edit: Edit }
+    /// Reparenting deferred the composition settle; call `Editor.compose_end` again once settled.
+    deferred
+}
+
+/// `beforeinput` kinds the bridge reacts to (`other` is ignored).
+@derive(Copy, Eq)
+pub enum InputKind { insert_text, delete_backward, delete_forward, delete_by_cut, history_undo, history_redo, other }
+
+/// Byte-aligned grapheme splice: replace `prev[start_byte..end_byte]` with `replacement`.
+pub struct GraphemeDiff {
+    start_byte: u64
+    end_byte: u64
+    replacement: str
+}
+
+/// A frame sync deferred while a composition is active.
+priv struct Pending {
+    value: str
+    focused: bool
+    rev: u64
+    anchor: u32
+    caret: u32
+}
+
+/// Bridge state for one bound field element.
+pub struct Editor {
+    id: u64
+    priv value: str = ""
+    priv rev: u64 = 0u64
+    priv anchor: u32 = 0u32
+    priv caret: u32 = 0u32
+    priv composing: bool = false
+    priv canceled: bool = false
+    priv reparenting: bool = false
+    priv read_only: bool = false
+    priv pending: Option<Pending> = .None
+}
+
+/// Opens the bridge for node `id` with an empty value.
+pub fn Editor.new(id: u64) -> Editor {
+    Editor { id: id }
+}
+
+/// Last value synced from Blood.
+pub fn Editor.value(e: Editor) -> str {
+    e.value.clone()
+}
+
+/// Revision of the last synced value, sent back as the edit basis.
+pub fn Editor.rev(e: Editor) -> u64 {
+    e.rev
+}
+
+/// True while an IME composition is active.
+pub fn Editor.composing(e: Editor) -> bool {
+    e.composing
+}
+
+pub fn Editor.set_read_only(mut e: Editor, v: bool) -> () {
+    e.read_only = v
+}
+
+pub fn Editor.set_reparenting(mut e: Editor, v: bool) -> () {
+    e.reparenting = v
+}
+
+/// Starts a composition; ignored on read-only fields.
+pub fn Editor.compose_start(mut e: Editor) -> () {
+    if e.read_only { return }
+    e.canceled = false
+    e.composing = true
+}
+
+/// Ends a composition and commits the resulting value, or defers it while reparenting.
+pub fn Editor.compose_end(mut e: Editor, dom: str) -> Step {
+    e.composing = false
+    if e.reparenting { return .deferred }
+    e.reconcile(dom, true)
+}
+
+/// `input` event: reconcile a native edit (including IME) against the last synced value.
+pub fn Editor.input(mut e: Editor, dom: str, from_composition: bool) -> Step {
+    e.reconcile(dom, from_composition)
+}
+
+/// `blur` event: drop an active composition and restore or flush the value.
+pub fn Editor.blur(mut e: Editor, dom: str) -> Step {
+    if e.reparenting { return .idle }
+    e.canceled = false
+    if !e.composing { return .idle }
+    e.composing = false
+    e.restore_or_flush(dom)
+}
+
+/// `beforeinput`: maps a cancelable native edit to an explicit wire operation.
+pub fn Editor.before_input(mut e: Editor, kind: InputKind, data: str) -> Step {
+    if e.read_only || e.composing { return .idle }
+    if kind != InputKind.insert_text { e.canceled = false }
+    let op = match kind {
+        InputKind.insert_text => EDIT_TYPE
+        InputKind.delete_backward => EDIT_BACKSPACE
+        InputKind.delete_forward => EDIT_FORWARD_DELETE
+        InputKind.delete_by_cut => EDIT_CUT
+        InputKind.history_undo => EDIT_UNDO
+        InputKind.history_redo => EDIT_REDO
+        InputKind.other => return .idle
+    }
+    if op == EDIT_TYPE && data.is_empty() { return .idle }
+    e.emit(op, data)
+}
+
+/// `paste`: routes the clipboard text as a paste against the current selection.
+pub fn Editor.paste(mut e: Editor, text: str) -> Step {
+    if e.read_only || e.composing { return .idle }
+    e.canceled = false
+    e.emit(EDIT_PASTE, text)
+}
+
+/// History shortcut (`Ctrl/Cmd+Z`).
+pub fn Editor.undo(mut e: Editor) -> Step {
+    e.history(EDIT_UNDO)
+}
+
+/// Reversed history shortcut (`Ctrl/Cmd+Y`, `Ctrl/Cmd+Shift+Z`).
+pub fn Editor.redo(mut e: Editor) -> Step {
+    e.history(EDIT_REDO)
+}
+
+/// `select`/`selectionchange`: forwards a changed UTF-16 range as `EDIT_SELECT`.
+pub fn Editor.select(mut e: Editor, dom_anchor: u32, dom_caret: u32, backward: bool) -> Step {
+    if e.read_only || e.composing || e.reparenting { return .idle }
+    let lo = utf16_to_utf8(e.value, dom_anchor.to_u64()).to_u32()
+    let hi = utf16_to_utf8(e.value, dom_caret.to_u64()).to_u32()
+    let a = if backward { hi } else { lo }
+    let z = if backward { lo } else { hi }
+    if a == e.anchor && z == e.caret { return .idle }
+    e.emit_range(EDIT_SELECT, a, z, "")
+}
+
+/// Frame sync: takes the authoritative value, focus, revision and selection for this field.
+pub fn Editor.frame(
+    mut e: Editor,
+    focused: bool,
+    rev: u64,
+    sel_anchor: u32,
+    sel_caret: u32,
+    move value: str,
+) -> Step {
+    let next_rev = if focused { rev } else if e.pending is .Some(p) { p.rev } else { e.rev }
+    let next_anchor = if focused {
+        sel_anchor
+    } else if e.pending is .Some(p) {
+        p.anchor
+    } else {
+        e.anchor
+    }
+    let next_caret = if focused {
+        sel_caret
+    } else if e.pending is .Some(p) {
+        p.caret
+    } else {
+        e.caret
+    }
+    if e.composing {
+        if e.read_only { return e.cancel_composition() }
+        e.pending = .Some(Pending {
+            value: move value
+            focused: focused
+            rev: next_rev
+            anchor: next_anchor
+            caret: next_caret
+        })
+        return .idle
+    }
+    e.pending = .None
+    e.apply(move value, focused, next_rev, next_anchor, next_caret, true)
+}
+
+priv fn Editor.history(mut e: Editor, op: u32) -> Step {
+    if e.read_only || e.composing { return .idle }
+    e.canceled = false
+    e.emit(op, "")
+}
+
+/// Reconciles `dom` against the last synced value (`reconcile` in the JS original).
+priv fn Editor.reconcile(mut e: Editor, dom: str, from_composition: bool) -> Step {
+    if e.composing { return .idle }
+    if e.read_only || e.canceled {
+        if from_composition { e.canceled = false }
+        return e.restore_or_flush(dom)
+    }
+    if same_text(dom, e.value) {
+        return e.flush_pending(true)
+    }
+    let diff = diff_graphemes(e.value, dom)
+    let op = if diff.replacement.is_empty() {
+        EDIT_CUT
+    } else if from_composition {
+        EDIT_COMMIT
+    } else {
+        EDIT_PASTE
+    }
+    e.pending = .None
+    e.emit_range(op, diff.start_byte.to_u32(), diff.end_byte.to_u32(), diff.replacement)
+}
+
+/// Restores the synced value or flushes a pending sync without moving the DOM selection.
+priv fn Editor.restore_or_flush(mut e: Editor, dom: str) -> Step {
+    if e.pending is .Some(_) { return e.flush_pending(false) }
+    if same_text(dom, e.value) {
+        .idle
+    } else {
+        .patch { patch: DomPatch { value: .Some(e.value.clone()), selection: .None } }
+    }
+}
+
+priv fn Editor.flush_pending(mut e: Editor, update_selection: bool) -> Step {
+    if e.pending is .Some(p) {
+        let value = p.value.clone()
+        let focused = p.focused
+        let rev = p.rev
+        let anchor = p.anchor
+        let caret = p.caret
+        e.pending = .None
+        e.apply(move value, focused, rev, anchor, caret, update_selection)
+    } else {
+        .idle
+    }
+}
+
+/// Drops an active composition on a now read-only field, flushing the pending frame value.
+priv fn Editor.cancel_composition(mut e: Editor) -> Step {
+    if !e.composing { return .idle }
+    e.composing = false
+    e.canceled = true
+    if e.pending is .Some(_) {
+        e.flush_pending(false)
+    } else {
+        .idle
+    }
+}
+
+/// Sets the synced value/revision/selection and returns the element patch (`applySync`).
+priv fn Editor.apply(
+    mut e: Editor,
+    move value: str,
+    focused: bool,
+    rev: u64,
+    anchor: u32,
+    caret: u32,
+    update_selection: bool,
+) -> Step {
+    let changed = !same_text(value, e.value)
+    e.value = move value
+    e.rev = rev
+    if !focused {
+        if changed {
+            return .patch { patch: DomPatch { value: .Some(e.value.clone()), selection: .None } }
+        }
+        return .idle
+    }
+    let moved = anchor != e.anchor || caret != e.caret
+    e.anchor = anchor
+    e.caret = caret
+    let a = utf8_to_utf16(e.value, e.anchor.to_u64()).to_u32()
+    let z = utf8_to_utf16(e.value, e.caret.to_u64()).to_u32()
+    let updated = update_selection && !e.read_only && moved
+    if !changed && !updated { return .idle }
+    return .patch { patch: DomPatch {
+        value: if changed { .Some(e.value.clone()) } else { .None }
+        selection: if updated {
+            .Some(Selection {
+                anchor: if a <= z { a } else { z }
+                caret: if a <= z { z } else { a }
+                backward: a > z
+            })
+        } else {
+            .None
+        }
+    } }
+}
+
+/// Emits an edit spanning the element's current selection (`range` + `edit` in the original).
+priv fn Editor.emit(mut e: Editor, op: u32, text: str) -> Step {
+    let anchor = e.anchor
+    let caret = e.caret
+    e.emit_range(op, anchor, caret, text)
+}
+
+priv fn Editor.emit_range(mut e: Editor, op: u32, anchor: u32, caret: u32, text: str) -> Step {
+    return .edit { edit: Edit {
+        op: op
+        anchor: anchor
+        caret: caret
+        text: text.clone()
+        rev: e.rev
+    } }
+}
+
+/// Byte offset of UTF-16 unit `units` in `s`, clamped to `s.len()` (`bytesTo`).
+pub fn utf16_to_utf8(s: str, units: u64) -> u64 {
+    let u = 0u64
+    let at = 0u64
+    while at < s.len() && u < units {
+        let (_, width) = scalar_at(s, at)
+        let step = if width >= 4u64 { 2u64 } else { 1u64 }
+        if u + step > units { break }
+        u += step
+        at += width
+    }
+    at
+}
+
+/// UTF-16 unit offset of UTF-8 byte `bytes` in `s`, clamped to the string length (`unitsTo`).
+pub fn utf8_to_utf16(s: str, bytes: u64) -> u64 {
+    let lim = if bytes < s.len() { bytes } else { s.len() }
+    let u = 0u64
+    let at = 0u64
+    while at < lim {
+        let (_, width) = scalar_at(s, at)
+        u += if width >= 4u64 { 2u64 } else { 1u64 }
+        at += width
+    }
+    u
+}
+
+/// Whole-cluster splice between `prev` and `next` (`diffGraphemes`): the shared grapheme prefix
+/// and suffix are kept, so the committed range never splits a cluster or emoji sequence.
+pub fn diff_graphemes(prev: str, next: str) -> GraphemeDiff {
+    let i = 0u64
+    let j = 0u64
+    while i < prev.len() && j < next.len() {
+        let pi = ui.next_utf8_cluster(prev, i, prev.len())
+        let nj = ui.next_utf8_cluster(next, j, next.len())
+        if !span_eq(prev, i, pi, next, j, nj) { break }
+        i = pi
+        j = nj
+    }
+    let pe = prev.len()
+    let ne = next.len()
+    while pe > i && ne > j {
+        let ps = ui.prev_utf8_cluster(prev, i, pe)
+        let ns = ui.prev_utf8_cluster(next, j, ne)
+        if !span_eq(prev, ps, pe, next, ns, ne) { break }
+        pe = ps
+        ne = ns
+    }
+    GraphemeDiff { start_byte: i, end_byte: pe, replacement: next[j..ne].clone() }
+}
+
+/// UTF-8 scalar at `at` of `s` as `(scalar, width)`; malformed bytes decode as one-byte U+FFFD.
+priv fn scalar_at(s: str, at: u64) -> (u32, u64) {
+    ui.utf8_scalar(s, at, s.len())
+}
+
+/// True when both strings hold the same bytes.
+priv fn same_text(a: str, b: str) -> bool {
+    span_eq(a, 0u64, a.len(), b, 0u64, b.len())
+}
+
+/// True when `s[a0..a1]` and `t[b0..b1]` are byte-identical by content and length.
+priv fn span_eq(s: str, a0: u64, a1: u64, t: str, b0: u64, b1: u64) -> bool {
+    let ae = if a1 <= s.len() { a1 } else { s.len() }
+    let be = if b1 <= t.len() { b1 } else { t.len() }
+    if ae - a0 != be - b0 { return false }
+    let k = 0u64
+    while k < ae - a0 {
+        if s.byte(a0 + k) != t.byte(b0 + k) { return false }
+        k += 1u64
+    }
+    true
+}

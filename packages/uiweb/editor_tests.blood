@@ -1,0 +1,199 @@
+/// Conformance tests for the field-editor bridge in `editor.blood`, ported from the behaviour of
+/// `pkg/ui/web/js/editor.js` (ui.web v0.0.25): grapheme-aligned splices, UTF-16/UTF-8 selection
+/// mapping, composition deferral, and read-only restoration.
+namespace uiweb
+
+priv fn is_edit(step: Step, op: u32, anchor: u32, caret: u32, text: str) -> bool {
+    match step {
+        .edit { edit } => edit.op == op && edit.anchor == anchor && edit.caret == caret && edit.text == text
+        _ => false
+    }
+}
+
+priv fn patched_value(step: Step) -> Option<str> {
+    match step {
+        .patch { patch } => patch.value
+        _ => .None
+    }
+}
+
+priv fn patched_selection(step: Step) -> Option<Selection> {
+    match step {
+        .patch { patch } => patch.selection
+        _ => .None
+    }
+}
+
+test "utf16 and utf8 offsets agree on astral planes" {
+    // "a😀b": 6 UTF-8 bytes, 4 UTF-16 units.
+    let s = "a😀b"
+    assert s.len() == 6u64
+    assert utf8_to_utf16(s, 0u64) == 0u64
+    assert utf8_to_utf16(s, 1u64) == 1u64
+    assert utf8_to_utf16(s, 5u64) == 3u64
+    assert utf8_to_utf16(s, 6u64) == 4u64
+    assert utf16_to_utf8(s, 0u64) == 0u64
+    assert utf16_to_utf8(s, 1u64) == 1u64
+    // A UTF-16 offset inside a surrogate pair clamps to the cluster start instead of
+    // expanding a lone surrogate to U+FFFD the way `TextEncoder` does.
+    assert utf16_to_utf8(s, 2u64) == 1u64
+    assert utf16_to_utf8(s, 3u64) == 5u64
+    assert utf16_to_utf8(s, 4u64) == 6u64
+    // Out-of-range offsets clamp instead of trapping.
+    assert utf16_to_utf8(s, 99u64) == 6u64
+    assert utf8_to_utf16(s, 99u64) == 4u64
+}
+
+test "grapeheme diff keeps shared clusters and replaces whole clusters" {
+    let insert = diff_graphemes("hello", "hello!")
+    assert insert.start_byte == 5u64
+    assert insert.end_byte == 5u64
+    assert insert.replacement == "!"
+
+    let delete = diff_graphemes("hello!", "hello")
+    assert delete.start_byte == 5u64
+    assert delete.end_byte == 6u64
+    assert delete.replacement == ""
+
+    let middle = diff_graphemes("ab", "axb")
+    assert middle.start_byte == 1u64
+    assert middle.end_byte == 1u64
+    assert middle.replacement == "x"
+
+    // A skin-tone modifier extends the thumbs-up cluster, so the whole cluster is replaced
+    // rather than splicing a modifier onto a lone scalar.
+    let skin = diff_graphemes("👍", "👍🏽")
+    assert skin.start_byte == 0u64
+    assert skin.end_byte == 4u64
+    assert skin.replacement == "👍🏽"
+
+    let identical = diff_graphemes("same", "same")
+    assert identical.start_byte == 4u64
+    assert identical.end_byte == 4u64
+    assert identical.replacement == ""
+}
+
+test "beforeinput maps native edit kinds to wire operations" {
+    let e = Editor.new(7u64)
+    assert is_edit(e.before_input(InputKind.insert_text, "x"), EDIT_TYPE, 0u32, 0u32, "x")
+    assert is_edit(e.before_input(InputKind.delete_backward, ""), EDIT_BACKSPACE, 0u32, 0u32, "")
+    assert is_edit(e.before_input(InputKind.delete_forward, ""), EDIT_FORWARD_DELETE, 0u32, 0u32, "")
+    assert is_edit(e.before_input(InputKind.delete_by_cut, ""), EDIT_CUT, 0u32, 0u32, "")
+    assert is_edit(e.before_input(InputKind.history_undo, ""), EDIT_UNDO, 0u32, 0u32, "")
+    assert is_edit(e.before_input(InputKind.history_redo, ""), EDIT_REDO, 0u32, 0u32, "")
+    // A not-cancelable or unknown edit is ignored, as is an empty insert.
+    let s1 = e.before_input(InputKind.other, "x")
+    assert s1 is .idle
+    let s2 = e.before_input(InputKind.insert_text, "")
+    assert s2 is .idle
+}
+
+test "paste, undo, redo and select emit against the synced revision" {
+    let e = Editor.new(3u64)
+    assert is_edit(e.paste("clip"), EDIT_PASTE, 0u32, 0u32, "clip")
+    assert is_edit(e.undo(), EDIT_UNDO, 0u32, 0u32, "")
+    assert is_edit(e.redo(), EDIT_REDO, 0u32, 0u32, "")
+    let _ = e.frame(true, 0u64, 0u32, 0u32, move "abcd")
+    // Selection is reported in UTF-16 units and arrives as UTF-8 bytes.
+    assert is_edit(e.select(1u32, 3u32, false), EDIT_SELECT, 1u32, 3u32, "")
+    // A backward DOM range is normalised to anchor < caret.
+    assert is_edit(e.select(3u32, 1u32, true), EDIT_SELECT, 1u32, 3u32, "")
+    // After the frame echoes the selection back, an unchanged range is silent.
+    let _ = e.frame(true, 1u64, 1u32, 3u32, move "abcd")
+    let s3 = e.select(1u32, 3u32, false)
+    assert s3 is .idle
+}
+
+test "frame sync stores the authoritative value, revision and selection" {
+    let e = Editor.new(9u64)
+    let step = e.frame(true, 5u64, 1u32, 4u32, move "abcde")
+    let value = patched_value(step)
+    let .Some(text) = value else { assert false; return }
+    assert text == "abcde"
+    let sel = patched_selection(step)
+    let .Some(s) = sel else { assert false; return }
+    assert s.anchor == 1u32
+    assert s.caret == 4u32
+    assert !s.backward
+    assert e.rev() == 5u64
+    assert e.value() == "abcde"
+    // An unchanged value with no selection update is silent.
+    let s4 = e.frame(true, 5u64, 1u32, 4u32, move "abcde")
+    assert s4 is .idle
+    // Focus leaving the field keeps the selection and updates only the value.
+    let unfocused = e.frame(false, 5u64, 0u32, 0u32, move "abcde")
+    assert unfocused is .idle
+}
+
+test "composing defers frame syncs and commits the whole value" {
+    let e = Editor.new(11u64)
+    let _ = e.frame(true, 2u64, 0u32, 3u32, move "abc")
+    e.compose_start()
+    assert e.composing()
+    // A frame arriving mid-composition is stashed, not applied.
+    let s5 = e.frame(true, 3u64, 0u32, 4u32, move "abcd")
+    assert s5 is .idle
+    assert e.value() == "abc"
+    // The committed value is spliced onto the synced value as a commit.
+    assert is_edit(e.compose_end("abcd"), EDIT_COMMIT, 3u32, 3u32, "d")
+    assert !e.composing()
+    // Composing suppresses explicit operations.
+    e.compose_start()
+    let s6 = e.before_input(InputKind.insert_text, "z")
+    assert s6 is .idle
+    let s7 = e.paste("z")
+    assert s7 is .idle
+}
+
+test "reparenting defers the composition settle" {
+    let e = Editor.new(13u64)
+    e.compose_start()
+    e.set_reparenting(true)
+    let s8 = e.compose_end("x")
+    assert s8 is .deferred
+    e.set_reparenting(false)
+    assert is_edit(e.compose_end("x"), EDIT_COMMIT, 0u32, 0u32, "x")
+}
+
+test "read-only fields reject edits and keep the synced value" {
+    let e = Editor.new(17u64)
+    let _ = e.frame(true, 1u64, 0u32, 2u32, move "abc")
+    e.set_read_only(true)
+    let s9 = e.before_input(InputKind.insert_text, "z")
+    assert s9 is .idle
+    let s10 = e.paste("z")
+    assert s10 is .idle
+    let s11 = e.undo()
+    assert s11 is .idle
+    let s12 = e.select(0u32, 1u32, false)
+    assert s12 is .idle
+    // A native edit on a read-only field restores the authoritative value.
+    assert patched_value(e.input("zzz", false)) is .Some("abc")
+    // Frame syncs still update the value but never move the DOM selection.
+    let step = e.frame(true, 2u64, 0u32, 2u32, move "abcd")
+    assert patched_value(step) is .Some("abcd")
+    assert patched_selection(step) is .None
+}
+
+test "native edits reconcile against the synced value" {
+    let e = Editor.new(19u64)
+    let _ = e.frame(true, 1u64, 0u32, 0u32, move "abc")
+    // Uncancelable insertion arrives as a full value.
+    assert is_edit(e.input("abcd", false), EDIT_PASTE, 3u32, 3u32, "d")
+    // Deletion of the trailing character is a cut.
+    assert is_edit(e.input("ab", false), EDIT_CUT, 2u32, 3u32, "")
+    // Unchanged DOM value flushes nothing.
+    let s13 = e.input("abc", false)
+    assert s13 is .idle
+}
+
+test "blur during a composition restores the synced value" {
+    let e = Editor.new(23u64)
+    let _ = e.frame(true, 1u64, 0u32, 0u32, move "abc")
+    e.compose_start()
+    assert patched_value(e.blur("abcd")) is .Some("abc")
+    assert !e.composing()
+    // Blur outside a composition is a no-op.
+    let s14 = e.blur("zzz")
+    assert s14 is .idle
+}
