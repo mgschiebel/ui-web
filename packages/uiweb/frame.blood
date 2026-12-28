@@ -5,8 +5,8 @@
 /// module instead of indexing raw words.
 namespace uiweb
 
-/// One decoded frame header. Copied by value: 128 bytes per frame is free next to the planes.
-@derive(Copy)
+/// One decoded frame header (128 bytes; moved, not copied).
+@derive(Eq)
 pub struct Frame {
     priv words: [u32; 32]
 }
