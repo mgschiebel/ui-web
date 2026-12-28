@@ -4,7 +4,7 @@
 /// matching `surface.blood` constants), so drift in `abi.blood` fails a test instead of surfacing as
 /// a silent host/renderer mismatch. Upstream `abi_check.js` is the JS-side equivalent; the same table
 /// in prose is `docs/abi-v2.md`.
-namespace ui.web.browser
+namespace uiweb
 
 test "header words match upstream HEADER byte offsets and fit HEADER_WORDS" {
     assert ABI_VERSION == 2u32

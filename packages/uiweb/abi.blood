@@ -4,7 +4,7 @@
 /// values, and `docs/abi-v2.md` documents the same contract for reviewers.
 ///
 /// Ported from `pkg/ui/web` (Copyright (C) 2026 Anomaly, MIT). See NOTICE.
-namespace ui.web.browser
+namespace uiweb
 
 /// Wire version written to header word 0.
 pub const ABI_VERSION: u32 = 2u32

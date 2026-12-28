@@ -5,7 +5,7 @@ compiled from Blood). This repo must stay wire-compatible with official `pkg/ui`
 drop-in host: the same header, the same 12 planes, the same record strides and the same code tables.
 
 - **Pinned upstream:** `ui.web` v0.0.25, `pkg/ui/web/js/abi.js` (+ `abi_check.js`, `surface.blood`).
-- **Pinned here:** `packages/ui.web.browser/abi.blood`, with `abi_tests.blood` asserting the numbers.
+- **Pinned here:** `packages/uiweb/abi.blood`, with `abi_tests.blood` asserting the numbers.
 - **Provenance:** ported from `pkg/ui/web` (Copyright (C) 2026 Anomaly, MIT). See `NOTICE`.
 
 When upstream bumps, diff `js/abi.js` against the tables below, update `abi.blood` and the test
