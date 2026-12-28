@@ -1,0 +1,28 @@
+/// Save queue behaviour.
+namespace uiweb
+
+test "file saves queue, peek without consuming, and pop in order" {
+    let f = Files.new()
+    let a = f.add("a.txt", "text/plain", "hello")
+    let b = f.add("b.bin", "application/octet-stream", "\x00\x01\x02")
+    assert a == 1u64
+    assert b == 2u64
+    assert f.pending() == 2u64
+    let .Some(head) = f.peek() else { assert false; return }
+    assert head.name == "a.txt"
+    assert head.mime == "text/plain"
+    assert head.bytes.len() == 5u64
+    assert f.pending() == 2u64
+    let .Some(first) = f.pop() else { assert false; return }
+    assert first.id == 1u64
+    assert std.text.from_utf8_lossy(first.bytes.view_of()) == "hello"
+    let .Some(second) = f.pop() else { assert false; return }
+    assert second.id == 2u64
+    assert second.bytes.len() == 3u64
+    assert second.bytes[0u64] == 0u8
+    assert f.pending() == 0u64
+    match f.pop() {
+        .None => ()
+        _ => assert false
+    }
+}

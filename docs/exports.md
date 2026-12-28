@@ -250,3 +250,40 @@ elsewhere, and `ev.key` already holds the produced character).
 Verified in headless Chromium: click the canvas, Tab to the field, type `H`, `i`, `!` — the frame
 shows exactly `Hi!` (`fixtures/hello/headless-typing.png`), and `keyboard_smoke.mjs` drives the same
 scalars through the wasm boundary in node (`typed "Hi!..."`).
+
+## Host helpers: file saves and WebAuthn
+
+Both reuse the queue-and-pull shape: the module cannot touch the DOM, so Blood queues a record and
+the generated bootstrap drains it.
+
+### File saves (`uiweb.Files`)
+
+- Blood: `uiweb.Files` — `add(name, mime, bytes) -> id`, `pending()`, `peek()`, `pop()` (bytes are
+  copied, so the caller's buffer can go away).
+- Consumer exports: `download_count(handle) -> u64`, `read_download(handle, out: [u8]) -> u32`
+  packed as `[id u64][nlen][name][mlen][mime][blen][bytes]`, peeking so a short probe never
+  consumes the save.
+- Generated JS: `pumpDownloads(e, handle, save = defaultSave)`; `defaultSave` builds a `Blob`, an
+  object URL and a hidden anchor, clicks it and revokes the URL. `start()` drains the queue after
+  every frame, and `opts.save` injects a different sink (the node smoke uses that).
+
+### WebAuthn (`navigator.credentials`)
+
+No new channel: a WebAuthn ceremony is a request on the existing bridge, with method `WEBAUTHN`,
+`url` = `create` or `get`, and the options JSON as the body.
+
+- Generated JS: `webauthn(creds, kind, optionsJson)` base64url-decodes `challenge`,
+  `user.id` and `allowCredentials`/`excludeCredentials` ids, calls `creds[kind]({ publicKey })`, and
+  returns JSON with `id`, `rawId` and `response.{clientDataJSON,attestationObject}` for `create`
+  (or `authenticatorData`, `signature`, `userHandle` for `get`), all base64url.
+  `pumpRequests(e, handle, fetchImpl, creds)` takes the credentials object (default
+  `navigator.credentials`); a ceremony failure delivers `{"error": ...}` with status 0 instead of
+  throwing.
+- Consumer side: the app queues the request like any other (`bridge.request("WEBAUTHN", "create",
+  optionsJson)`) and its delivery hook receives the JSON body.
+
+`fixtures/hello/host_smoke.mjs` (dev-only) proves both: it clicks `Save` and asserts the queued
+record reaches an injected save sink with the right name and MIME; it queues a WebAuthn `create`
+request and asserts the options arrive as bytes (`challenge` `[1,2,3]`, `user.id` `[4,5,6]`) and
+that the delivered JSON carries `rawId: "AQID"`, `clientDataJSON: "CQk"` and
+`attestationObject: "Bw"`. A rejected ceremony is asserted to surface as an error payload.

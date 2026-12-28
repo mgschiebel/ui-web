@@ -1,0 +1,76 @@
+/// Outbound file saves: the app queues bytes, the bootstrap turns each into a Blob and a download.
+///
+/// Same shape as the fetch bridge: the module cannot touch the DOM, so the queue is pulled by the
+/// generated bootstrap (`pumpDownloads`).
+namespace uiweb
+
+/// One queued save.
+pub struct File {
+    id: u64
+    name: str
+    mime: str
+    bytes: Vec<u8>
+}
+
+/// Save queue for one window.
+pub struct Files {
+    priv next_id: u64 = 1u64
+    priv queued: Vec<File> = []
+}
+
+pub fn Files.new() -> Files {
+    Files {}
+}
+
+/// Queues `bytes` as `name` with `mime`; returns its id.
+pub fn Files.add(mut f: Files, name: str, mime: str, bytes: [u8]) -> u64 {
+    let id = f.next_id
+    f.next_id += 1u64
+    let copy = Vec.with_capacity<u8>(bytes.len())
+    let i = 0u64
+    while i < bytes.len() {
+        copy.push(bytes[i])
+        i += 1u64
+    }
+    f.queued.push(File { id: id, name: name.clone(), mime: mime.clone(), bytes: move copy })
+    id
+}
+
+/// Saves the bootstrap has not pulled yet.
+pub fn Files.pending(f: Files) -> u64 {
+    f.queued.len()
+}
+
+/// The next save without removing it, so a caller can size its buffer first.
+pub fn Files.peek(f: Files) -> Option<File> {
+    if f.queued.is_empty() { return .None }
+    let head = f.queued[0u64]
+    let bytes = Vec.with_capacity<u8>(head.bytes.len())
+    let i = 0u64
+    while i < head.bytes.len() {
+        bytes.push(head.bytes[i])
+        i += 1u64
+    }
+    .Some(File { id: head.id, name: head.name.clone(), mime: head.mime.clone(), bytes: move bytes })
+}
+
+/// Pulls the next save; `.None` when the queue is empty.
+pub fn Files.pop(mut f: Files) -> Option<File> {
+    let .Some(head) = f.peek() else { return .None }
+    let kept = f.queued.len() - 1u64
+    let next = Vec.with_capacity<File>(kept)
+    let i = 1u64
+    while i <= kept {
+        let item = f.queued[i]
+        let bytes = Vec.with_capacity<u8>(item.bytes.len())
+        let j = 0u64
+        while j < item.bytes.len() {
+            bytes.push(item.bytes[j])
+            j += 1u64
+        }
+        next.push(File { id: item.id, name: item.name.clone(), mime: item.mime.clone(), bytes: move bytes })
+        i += 1u64
+    }
+    f.queued = move next
+    .Some(head)
+}

@@ -109,9 +109,70 @@ export function execute(ctx, dv, base, words, text) {
   }
 }
 
+const b64u = {
+  decode: s => { const b = atob(String(s).replace(/-/g, '+').replace(/_/g, '/')); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u.buffer },
+  encode: buf => { const u = new Uint8Array(buf); let s = ''; for (const x of u) s += String.fromCharCode(x); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') },
+}
+
+// WebAuthn: JSON options in (base64url decoded), JSON response out (base64url encoded).
+export async function webauthn(creds, kind, options) {
+  if (!creds || typeof creds[kind] !== 'function') throw Error('WebAuthn unavailable')
+  const pk = { ...options }
+  if (typeof pk.challenge === 'string') pk.challenge = b64u.decode(pk.challenge)
+  if (pk.user && typeof pk.user.id === 'string') pk.user = { ...pk.user, id: b64u.decode(pk.user.id) }
+  for (const k of ['allowCredentials', 'excludeCredentials']) {
+    if (Array.isArray(pk[k])) pk[k] = pk[k].map(c => ({ ...c, id: b64u.decode(c.id) }))
+  }
+  const r = await creds[kind]({ publicKey: pk })
+  if (!r) throw Error('WebAuthn returned no credential')
+  const resp = r.response || {}
+  const out = { id: r.id, rawId: b64u.encode(r.rawId), type: r.type, response: {} }
+  if (kind === 'create') {
+    out.response = { clientDataJSON: b64u.encode(resp.clientDataJSON), attestationObject: b64u.encode(resp.attestationObject) }
+  } else {
+    out.response = { clientDataJSON: b64u.encode(resp.clientDataJSON), authenticatorData: b64u.encode(resp.authenticatorData), signature: b64u.encode(resp.signature), userHandle: resp.userHandle ? b64u.encode(resp.userHandle) : null }
+  }
+  return JSON.stringify(out)
+}
+
+// File saves: Blob + object URL + anchor click. `save` is injectable for tests.
+export function defaultSave(name, mime, bytes) {
+  const blob = new Blob([bytes], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url; a.download = name
+  document.body.appendChild(a); a.click(); a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 0)
+}
+
+export function pumpDownloads(e, handle, save = defaultSave) {
+  const dec = new TextDecoder()
+  let done = 0
+  while (Number(e.download_count(handle)) > 0) {
+    const need = Number(e.read_download(handle, 0, 0))
+    if (!need) break
+    const p = e.blood_alloc(need, 16) >>> 0
+    if (!p) break
+    if (Number(e.read_download(handle, p, need)) !== need) { e.blood_free(p, need); break }
+    const dv = new DataView(e.memory.buffer)
+    let at = p
+    at += 8
+    let n = dv.getUint32(at, true); at += 4
+    const name = dec.decode(new Uint8Array(e.memory.buffer, at, n)); at += n
+    n = dv.getUint32(at, true); at += 4
+    const mime = dec.decode(new Uint8Array(e.memory.buffer, at, n)); at += n
+    n = dv.getUint32(at, true); at += 4
+    const bytes = new Uint8Array(e.memory.buffer.slice(at, at + n))
+    e.blood_free(p, need)
+    save(name, mime, bytes)
+    done += 1
+  }
+  return done
+}
+
 // Async host bridge: the module cannot call JS, so requests are pulled, fetched and
 // delivered back. Returns how many replies were delivered.
-export async function pumpRequests(e, handle, fetchImpl = globalThis.fetch) {
+export async function pumpRequests(e, handle, fetchImpl = globalThis.fetch, creds = globalThis.navigator?.credentials) {
   const dec = new TextDecoder(), enc = new TextEncoder()
   let done = 0
   while (Number(e.request_count(handle)) > 0) {
@@ -130,12 +191,18 @@ export async function pumpRequests(e, handle, fetchImpl = globalThis.fetch) {
     n = dv.getUint32(at, true); at += 4
     const body = n ? new Uint8Array(e.memory.buffer.slice(at, at + n)) : undefined
     e.blood_free(p, need)
+    const bodyText = body ? dec.decode(body) : ''
     let status = 0, text = ''
     try {
-      const res = await fetchImpl(url, { method, body })
-      status = res.status
-      text = await res.text()
-    } catch (err) { status = 0; text = String(err && err.message || err) }
+      if (method === 'WEBAUTHN') {
+        status = 200
+        text = await webauthn(creds, url, JSON.parse(bodyText))
+      } else {
+        const res = await fetchImpl(url, { method, body })
+        status = res.status
+        text = await res.text()
+      }
+    } catch (err) { status = 0; text = JSON.stringify({ error: String(err && err.message || err) }) }
     const bytes = enc.encode(text)
     const bp = e.blood_alloc(Math.max(bytes.length, 1), 16) >>> 0
     new Uint8Array(e.memory.buffer, bp, bytes.length).set(bytes)
@@ -182,7 +249,10 @@ export async function start(opts) {
   }
   const schedule = res => {
     if (!res.ok) return
-    if (pump) pumpRequests(e, handle, opts.fetch).then(n => { if (n > 0) schedule(frame(performance.now(), EV_TICK)) }).catch(onError)
+    if (pump) {
+      pumpDownloads(e, handle, opts.save)
+      pumpRequests(e, handle, opts.fetch, opts.credentials).then(n => { if (n > 0) schedule(frame(performance.now(), EV_TICK)) }).catch(onError)
+    }
     if (res.flags & FLAG_ANIMATING) requestAnimationFrame(t => schedule(frame(t, EV_TICK)))
     else if (res.flags & FLAG_HAS_DEADLINE) timer = setTimeout(() => requestAnimationFrame(t => schedule(frame(t, EV_TICK))), Math.max(0, res.deadlineMs - performance.now()))
   }

@@ -8,6 +8,7 @@ namespace hello
 enum Msg {
     None
     Fetch
+    Save
     Field { text: str }
 }
 
@@ -15,6 +16,7 @@ struct App {
     rows: u64
     name: str = ""
     wants_fetch: bool = false
+    wants_save: bool = false
     status: u32 = 0u32
 }
 
@@ -37,6 +39,7 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
             v.button_styled("arm", "Arm", raised, Msg.None)
             // A single-line field, so the fixture can exercise edit frames end to end.
             v.button_styled("fetch", "Fetch", raised, Msg.Fetch)
+            v.button_styled("save", "Save", raised, Msg.Save)
             v.field("name", "Name", s.name.clone(), ui.FieldSpec { style: well }, { move text => Msg.Field { text: move text } })
 
             for i in 0u64..s.rows {
@@ -49,6 +52,7 @@ priv fn apply_msg(mut s: App, msg: Msg) -> () {
     match msg {
         Msg.None => ()
         Msg.Fetch => s.wants_fetch = true
+        Msg.Save => s.wants_save = true
         Msg.Field { text } => s.name = text.clone()
     }
 }
@@ -80,6 +84,7 @@ struct State {
     clips: Vec<ui.engine.ClipRect>
     controls: Vec<ui.engine.A11yNode>
     bridge: uiweb.Bridge
+    files: uiweb.Files
     before_len: u32 = 0u32
     after_len: u32 = 0u32
 }
@@ -99,6 +104,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         clips: Vec.with_capacity<ui.engine.ClipRect>(0u64)
         controls: Vec.with_capacity<ui.engine.A11yNode>(0u64)
         bridge: uiweb.Bridge.new()
+        files: uiweb.Files.new()
     })
 }
 
@@ -124,6 +130,11 @@ pub fn step_surface(
     if s.app.wants_fetch {
         s.app.wants_fetch = false
         let _ = s.bridge.request("GET", "https://example.test/hello", "")
+    }
+    if s.app.wants_save {
+        s.app.wants_save = false
+        // Saves go through the DOM in the bootstrap; the app only supplies bytes.
+        let _ = s.files.add("hello.txt", "text/plain", s.app.name)
     }
     let ok = uiweb.write_header(h, mut header)
     if ok == 0u32 { return 0u32 }
@@ -391,6 +402,42 @@ pub fn debug_lens(handle: u64) -> u64 {
     s.before_len.to_u64() | (s.after_len.to_u64() << 32u64)
 }
 
+/// Queues a WebAuthn request through the fetch bridge: `kind` is `create` or `get`, `options` JSON.
+@export("debug_webauthn")
+pub fn debug_webauthn(handle: u64, kind: [u8], options: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let k = try { std.text.from_utf8_slice(kind)? } catch { std.Malformed => return 0u64 }
+    let j = try { std.text.from_utf8_slice(options)? } catch { std.Malformed => return 0u64 }
+    s.bridge.request("WEBAUTHN", k, j)
+}
+
+/// Saves the bootstrap has not pulled yet.
+@export("download_count")
+pub fn download_count(handle: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.files.pending()
+}
+
+/// Packs the next save as `[id u64][nlen][name][mlen][mime][blen][bytes]`; returns the byte length
+/// written, or the required length when `out` is short (peeks, so a probe never consumes it).
+@export("read_download")
+pub fn read_download(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let .Some(head) = s.files.peek() else { return 0u32 }
+    let need = 8u64 + 4u64 + head.name.len() + 4u64 + head.mime.len() + 4u64 + head.bytes.len()
+    if out.len() < need { return need.to_u32() }
+    let .Some(f) = s.files.pop() else { return 0u32 }
+    put_u64(mut out, 0u64, f.id)
+    let at = put_str(mut out, 8u64, f.name)
+    let at2 = put_str(mut out, at, f.mime)
+    let at3 = put_bytes(mut out, at2, f.bytes.view_of())
+    let _ = at3
+    need.to_u32()
+}
+
 /// Debug: the app's current name value, for smoking the bridge end to end.
 @export("app_name")
 pub fn app_name(handle: u64, mut out: [u8]) -> u32 {
@@ -465,6 +512,21 @@ priv fn put_str(mut out: [u8], at: u64, s: str) -> u64 {
     let i = 0u64
     while i < len {
         out[at + 4u64 + i] = s.byte(i)
+        i += 1u64
+    }
+    at + 4u64 + len
+}
+
+/// Writes `[len u32][bytes]` at `at` and returns the next offset.
+priv fn put_bytes(mut out: [u8], at: u64, bytes: [u8]) -> u64 {
+    let len = bytes.len()
+    out[at] = (len & 0xffu64).to_u8()
+    out[at + 1u64] = ((len >> 8u64) & 0xffu64).to_u8()
+    out[at + 2u64] = ((len >> 16u64) & 0xffu64).to_u8()
+    out[at + 3u64] = ((len >> 24u64) & 0xffu64).to_u8()
+    let i = 0u64
+    while i < len {
+        out[at + 4u64 + i] = bytes[i]
         i += 1u64
     }
     at + 4u64 + len
