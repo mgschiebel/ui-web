@@ -200,8 +200,11 @@ The module cannot call JavaScript, so network I/O is a queue in and an inbox out
 `Fetch`, asserts `request_count == 1`, asserts the stub was called with `GET` and the fixture URL,
 has `pumpRequests` deliver the reply, and then steps a frame.
 
-**Known issue (not tagged):** the queue/pull/deliver path is green
-(`request_count`, `read_request`, `deliver_response` return the expected values and `uiweb.Bridge`
-has unit tests), but the delivered body does not appear in the next frame's text plane — stepping
-after delivery still paints the placeholder. The bridge is therefore committed without a `v0.3.0`
-tag until the app-visible path is proven.
+**Isolation result.** `app_name` (debug export) proves the delivery hook lands: after
+`pumpRequests` the app holds `fetched body`, and it survives a frame. What does not happen is that
+frame *painting* the new value: a button whose label is bound to the same app field also renders
+empty on the frame right after delivery, while the stored state reads back correctly. So the bridge
+protocol is complete and the remaining gap is that the draw pass after delivery sees the pre-delivery
+`App`, not the hot-box state the debug export reads — narrowed to the fixture's take/drain/put order
+around `s.app`, not to `uiweb.Bridge` or the fetch path (`uiweb.Bridge` is unit tested and
+`bridge_smoke.mjs` asserts queue, stub fetch, delivery and app state).

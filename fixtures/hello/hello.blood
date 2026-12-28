@@ -34,10 +34,12 @@ impl ui.App<Msg> for App {
             pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }
         })
         v.col("root", ui.Box { style: panel }, |mut v| {
+            v.text("status", s.name.clone(), ui.StyleId.none())
             v.button_styled("arm", "Arm", raised, Msg.None)
             // A single-line field, so the fixture can exercise edit frames end to end.
             v.button_styled("fetch", "Fetch", raised, Msg.Fetch)
             v.field("name", "Name", s.name.clone(), ui.FieldSpec { style: well }, { move text => Msg.Field { text: move text } })
+
             for i in 0u64..s.rows {
                 v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
             }
@@ -359,6 +361,21 @@ priv fn drain_replies(mut s: State) -> () {
             .None => return
         }
     }
+}
+
+/// Debug: the app's current name value, for smoking the bridge end to end.
+@export("app_name")
+pub fn app_name(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let n = s.app.name.len()
+    if out.len() < n { return n.to_u32() }
+    let i = 0u64
+    while i < n {
+        out[i] = s.app.name.byte(i)
+        i += 1u64
+    }
+    n.to_u32()
 }
 
 /// Requests the bootstrap has not pulled yet.
