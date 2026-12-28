@@ -17,10 +17,23 @@ struct App {
 
 impl ui.App<Msg> for App {
     fn draw(s: App, mut v: ui.View<Msg>) {
-        v.col("root", ui.Box {}, |mut v| {
-            v.button("arm", "Arm", Msg.None)
+        // Explicit styles so the fixture reads on a browser page: a panel, a raised button and a
+        // field well. The host paints what the app asks for; nothing comes from page CSS.
+        let panel = v.style(ui.Style { bg: .Some(ui.Color { r: 0.09, g: 0.10, b: 0.13, a: 1.0 }) })
+        let raised = v.style(ui.Style {
+            bg: .Some(ui.Color { r: 0.20, g: 0.23, b: 0.31, a: 1.0 })
+            radius: 7.0
+            pad: ui.Insets { left: 10.0, top: 6.0, right: 10.0, bottom: 6.0, specified: true }
+        })
+        let well = v.style(ui.Style {
+            bg: .Some(ui.Color { r: 0.16, g: 0.18, b: 0.23, a: 1.0 })
+            radius: 6.0
+            pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }
+        })
+        v.col("root", ui.Box { style: panel }, |mut v| {
+            v.button_styled("arm", "Arm", raised, Msg.None)
             // A single-line field, so the fixture can exercise edit frames end to end.
-            v.field("name", "Name", s.name.clone(), ui.FieldSpec {}, { move text => Msg.Field { text: move text } })
+            v.field("name", "Name", s.name.clone(), ui.FieldSpec { style: well }, { move text => Msg.Field { text: move text } })
             for i in 0u64..s.rows {
                 v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
             }

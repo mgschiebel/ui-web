@@ -109,6 +109,7 @@ Host events carry their payload in the `HostEvent.a`/`b` words, in the encodings
 | `EV_MOVE` (3), `EV_DOWN` (4), `EV_UP` (5) | modifier bits | x × 16 | y × 16 |
 | `EV_SCROLL` (6) | `WHEEL_PRECISE` for pixel deltas, plus mods | Δx × 16 | Δy × 16 |
 | `EV_KEY` (7) | mods + `MOD_REPEAT` on auto-repeat | `ui.engine.mac_key` code | — |
+| `EV_TEXT` (8) | mods + `MOD_REPEAT` | — | produced Unicode scalar |
 | `EV_KEY_UP` (18) | mods | — | raw key code |
 
 Coordinates are points in 1/16 units (`HostEvent.input` divides by 16). Modifier bits are
@@ -139,3 +140,39 @@ canvas without errors, and the only console message is a missing `favicon.ico`. 
 frames are covered headlessly in node as well: `executor_smoke.mjs` clicks the text field through
 the wasm boundary and re-executes the resulting command stream, and `blood test` asserts the click
 focuses the field and `edit_surface(..., TYPE, ...)` commits text into the frame's text plane.
+
+## Text, IME and pointer drag
+
+- **Typed characters go out as `EV_TEXT`** (`b` = the produced scalar, `ev.key` so Shift and AltGr
+  layout are already applied); named keys and modifier chords go out as `EV_KEY`. A focused
+  single-line field types both (`ui.KeyIn.Char` in `step.blood`), and the bootstrap never sends
+  both for one keypress, so nothing double-types.
+- **Paste / drop** (`beforeinput` with data) is routed as one `EV_TEXT` per scalar: the browser host
+  has no clipboard-text channel into `step_surface`, and the field-level paste path is
+  `edit_surface(..., PASTE, ...)` driven by the editor bridge.
+- **IME preedit (`EV_PREEDIT`) is not wired.** Its payload is the preedit text, and `step_surface`
+  has no payload channel (`ime_input(ev, text)` needs the string). Browser IME therefore commits
+  through `edit_surface(..., COMMIT, ...)`; drawing a preedit inside the canvas needs a new export
+  carrying the text, which is a wire change and out of scope for ABI v2.
+- **Pointer drag**: `pointerdown` captures the pointer (`setPointerCapture`), focuses the canvas and
+  sends `EV_DOWN`; every `pointermove` while captured sends `EV_MOVE` (which is what drives drag
+  selection in `ui`), `pointerup` releases capture and sends `EV_UP`, `pointercancel` sends `EV_UP`
+  so a cancelled drag cannot leave the surface pressed, and `pointerleave` only reports the exit when
+  no drag is active.
+- **Modifier mapping** follows `ui.engine.mac_mods`: on macOS `metaKey` is Cmd and `ctrlKey` is Ctrl;
+  everywhere else `ctrlKey` is Cmd and `metaKey` is Ctrl, so one keybinding table serves all three
+  native hosts.
+
+## Fixture fills
+
+The near-invisible button and field in the first headless screenshot were not a paint bug: the
+command stream already carried `fill_style rgba(17,17,19,1)` for both quads and the executor filled
+them correctly — the fixture's default dark theme is the same value as the page's `#111` background,
+so the quads had no contrast. `fixtures/hello` now styles its panel, button and field explicitly
+(`ui.Style.bg`/`radius`/`pad`), and the screenshot shows a panel, a raised rounded button and a
+field well.
+
+That investigation also found a real executor bug: `start()` passed the command-buffer *word* count
+to `execute`, which iterates commands, so it walked ~12x past the stream into zeroed heap. The
+emitted loader now passes `cmdsCap / CMD_WORDS`, and `execute` documents that its `words` argument is
+a command count.

@@ -19,7 +19,7 @@ Status: pre-alpha scaffold, part of the pure-Blood Skaldsaga ecosystem. See the 
   - `labels.blood` — text-run painting (clip union, alignment, banded y-scale) as commands
 - `docs/abi-v2.md` — the wire contract in prose: 32-word header, 12 planes, record strides and code tables
 - `docs/host-boundary.md` — the Blood/bootstrap split and the Canvas2D draw-command decision
-- `docs/exports.md` — the wasm export surface and the `std.hot` handle pattern
+- `docs/exports.md` — the wasm export surface, input/IME mapping, `std.hot` handles, smoke results
 - `packages/uiweb/bootstrap.blood` — emits the browser bootstrap/executor JS from the Blood tables
 - `tools/emit/` — writes the generated `bootstrap.js` and `index.html`
 - `fixtures/hello/` — reference consumer: concrete app, the non-generic `@export`s, native tests,

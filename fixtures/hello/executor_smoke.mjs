@@ -37,7 +37,7 @@ const ctx = new Proxy({}, {
 })
 
 dv = new DataView(e.memory.buffer)
-execute(ctx, dv, cmdsPtr, need, new Uint8Array(e.memory.buffer, textPtr, textBytes))
+execute(ctx, dv, cmdsPtr, need / CMD_WORDS, new Uint8Array(e.memory.buffer, textPtr, textBytes))
 
 const ops = calls.map(c => c[0])
 const texts = calls.filter(c => c[0] === 'fillText').map(c => c[1])
@@ -77,8 +77,31 @@ const inputCtx = new Proxy({}, {
   },
   set(t, k, v) { t[k] = v; inputCalls.push([`set:${k}`, v]); return true },
 })
-execute(inputCtx, new DataView(e.memory.buffer), inputPtr, inputWords, new Uint8Array(e.memory.buffer, textPtr, textBytes))
+execute(inputCtx, new DataView(e.memory.buffer), inputPtr, inputWords / CMD_WORDS, new Uint8Array(e.memory.buffer, textPtr, textBytes))
 assert.ok(inputCalls.some(c => c[0] === 'set:font'), 'input frame still paints text')
+
+// A typed character: EV_TEXT (kind 8) with b = scalar, then the frame must repaint it.
+assert.equal(e.step_surface(handle, 4_000_000n, 8, 0, 0, 90 /* Z */, headerPtr, 32), 1, 'EV_TEXT accepted')
+dv = new DataView(e.memory.buffer)
+const typedBytes = dv.getUint32(headerPtr + 40, true)
+const typedTextPtr = alloc(Math.max(typedBytes, 1))
+assert.equal(e.text_base(handle, typedTextPtr, typedBytes), typedBytes)
+const typedText = new TextDecoder().decode(new Uint8Array(e.memory.buffer, typedTextPtr, typedBytes))
+assert.ok(typedText.includes('Z'), `typed character reached the text plane (saw ${JSON.stringify(typedText)})`)
+const typedWords = Number(e.read_cmds(handle, 0, 0))
+const typedPtr = alloc(typedWords * 4)
+assert.equal(Number(e.read_cmds(handle, typedPtr, typedWords)), typedWords)
+let typedRuns = 0
+const typedCtx = new Proxy({}, {
+  get(t, k) {
+    if (k === 'createLinearGradient') return () => ({ addColorStop: () => {} })
+    if (typeof k === 'string' && t[k] !== undefined) return t[k]
+    return (...args) => { if (k === 'fillText') typedRuns++ }
+  },
+  set(t, k, v) { t[k] = v; return true },
+})
+execute(typedCtx, new DataView(e.memory.buffer), typedPtr, typedWords / CMD_WORDS, new Uint8Array(e.memory.buffer, typedTextPtr, typedBytes))
+assert.ok(typedRuns > 0, 'typed frame paints text')
 
 assert.equal(e.close_surface(handle), 1)
 console.log(`executor ok: ${need / CMD_WORDS} commands, ${texts.length} text runs, ${colors.length} fill styles, label ${JSON.stringify(texts[0])}`)

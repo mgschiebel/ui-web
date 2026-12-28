@@ -107,3 +107,27 @@ test "a click focuses the field and an edit frame commits text" {
     assert contains_text(text.view_of(), "hi")
     assert close_surface(handle)
 }
+
+test "a produced character arrives as EV_TEXT and types into the focused field" {
+    let handle = open_surface(360.0, 320.0, false)
+    let header = [0u32; 32]
+    assert step_surface(handle, 1_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let controls = Vec.filled<ui.engine.A11yNode>(header[11u64].to_u64(), zero_node())
+    assert read_surface_controls(handle, mut controls) == header[11u64]
+    let .Some(target) = find_role(controls.view_of(), 8u8) else { assert false; return }
+    let ax = (target.cx * 16.0).to_i32()
+    let ay = (target.cy * 16.0).to_i32()
+    assert step_surface(handle, 2_000_000u64, 4u32, 0u32, ax, ay, mut header) == 1u32
+    assert step_surface(handle, 3_000_000u64, 5u32, 0u32, ax, ay, mut header) == 1u32
+    assert uiweb.Frame.of(header).focus() == target.id
+    // EV_TEXT: mods, a = 0, b = the produced Unicode scalar.
+    assert step_surface(handle, 4_000_000u64, 8u32, 0u32, 0i32, 90i32, mut header) == 1u32
+    let probe = Vec.with_capacity<u8>(0u64)
+    let text_len = text_base(handle, mut probe)
+    let text = Vec.filled<u8>(text_len.to_u64(), 0u8)
+    assert text_base(handle, mut text) == text_len
+    assert contains_text(text.view_of(), "Z")
+    // The same character via a named-key EV_KEY frame must not double-type: EV_KEY's a is a
+    // mac_key code, and 90 is 'Z' as a scalar, which ui treats as a character too.
+    assert close_surface(handle)
+}

@@ -14,6 +14,8 @@ export const EV_DOWN = 4
 export const EV_UP = 5
 export const EV_SCROLL = 6
 export const EV_KEY = 7
+export const EV_TEXT = 8
+export const EV_KEY_UP = 18
 
 const MOD_REPEAT = 16, WHEEL_PRECISE = 0x00400000, FIXED = 16
 // Named keys, mirroring ui.engine.mac_key; printable keys carry their lowercase scalar.
@@ -33,7 +35,12 @@ const FK = [
   63247,
 ]
 const keyCode = ev => KEYS[ev.key] ?? (FK[/^F(\d+)$/.exec(ev.key)?.[1] - 1] ?? 0) ?? (ev.key.length === 1 ? ev.key.toLowerCase().codePointAt(0) : 0)
-const mods = ev => (ev.metaKey ? 1 : 0) | (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.ctrlKey ? 8 : 0)
+// HostEvent.mods bits: 0 cmd, 1 shift, 2 option, 3 ctrl. Linux and Windows map Ctrl to
+// Cmd and Super to Ctrl (see ui.engine.mac_mods), macOS keeps both native.
+const MODS_MAC = ev => (ev.metaKey ? 1 : 0) | (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.ctrlKey ? 8 : 0)
+const MODS_OTHER = ev => (ev.ctrlKey ? 1 : 0) | (ev.shiftKey ? 2 : 0) | (ev.altKey ? 4 : 0) | (ev.metaKey ? 8 : 0)
+const IS_MAC = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform || globalThis.navigator?.userAgent || '')
+const mods = ev => (IS_MAC ? MODS_MAC(ev) : MODS_OTHER(ev))
 
 const FACES = [
   '400 {s}px system-ui,sans-serif',
@@ -118,7 +125,8 @@ export async function start(opts) {
     const need = Number(e.read_cmds(handle, cmdsPtr, cmdsCap))
     if (need > cmdsCap) { if (cmdsPtr) e.blood_free(cmdsPtr, cmdsCap * 4); cmdsCap = need; cmdsPtr = alloc(cmdsCap * 4); e.read_cmds(handle, cmdsPtr, cmdsCap) }
     dv = new DataView(e.memory.buffer)
-    execute(ctx, dv, cmdsPtr, cmdsCap, new Uint8Array(e.memory.buffer, textPtr || 0, textBytes))
+    // `execute` takes a command count; the buffer holds CMD_WORDS words per command.
+    execute(ctx, dv, cmdsPtr, cmdsCap / CMD_WORDS, new Uint8Array(e.memory.buffer, textPtr || 0, textBytes))
     const deadlineMs = Number(dv.getBigUint64(headerPtr + 64, true)) / 1e6
     return { ok: !(flags & FLAG_QUIT), flags, deadlineMs }
   }
@@ -132,13 +140,31 @@ export async function start(opts) {
   // divides by 16), key payloads are ui.engine.mac_key codes, mods are mac_mods bits.
   const px = ev => Math.round(ev.offsetX * FIXED), py = ev => Math.round(ev.offsetY * FIXED)
   canvas.addEventListener('pointermove', ev => send(EV_MOVE, mods(ev), px(ev), py(ev)))
-  canvas.addEventListener('pointerdown', ev => { canvas.setPointerCapture?.(ev.pointerId); canvas.focus(); send(EV_DOWN, mods(ev), px(ev), py(ev)) })
-  canvas.addEventListener('pointerup', ev => send(EV_UP, mods(ev), px(ev), py(ev)))
-  canvas.addEventListener('pointerleave', ev => send(EV_MOVE, 0, -1, -1))
+  let dragging = false
+  canvas.addEventListener('pointerdown', ev => { dragging = true; canvas.setPointerCapture?.(ev.pointerId); canvas.focus(); send(EV_DOWN, mods(ev), px(ev), py(ev)) })
+  canvas.addEventListener('pointerup', ev => { dragging = false; canvas.releasePointerCapture?.(ev.pointerId); send(EV_UP, mods(ev), px(ev), py(ev)) })
+  canvas.addEventListener('pointercancel', ev => { if (!dragging) return; dragging = false; send(EV_UP, mods(ev), px(ev), py(ev)) })
+  canvas.addEventListener('pointerleave', ev => { if (!dragging) send(EV_MOVE, 0, -1, -1) })
   canvas.addEventListener('wheel', ev => { ev.preventDefault(); send(EV_SCROLL, (ev.deltaMode === 0 ? WHEEL_PRECISE : 0) | mods(ev), Math.round(ev.deltaX * FIXED), Math.round(ev.deltaY * FIXED)) }, { passive: false })
-  const onKey = down => ev => { const code = keyCode(ev); if (!code) return; ev.preventDefault(); send(EV_KEY, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), down ? code : 0, down ? 0 : code) }
+  const isText = ev => ev.key.length === 1 && !ev.ctrlKey && !ev.metaKey && !ev.altKey
+  const onKey = down => ev => {
+    const code = keyCode(ev)
+    if (!code) return
+    // A produced character goes out as EV_TEXT (b = scalar), which types into a focused field;
+    // named keys and modifier chords go out as EV_KEY (a = mac_key code).
+    if (isText(ev)) { ev.preventDefault(); send(EV_TEXT, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), 0, ev.key.codePointAt(0)); return }
+    ev.preventDefault()
+    send(EV_KEY, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), down ? code : 0, down ? 0 : code)
+  }
   canvas.addEventListener('keydown', onKey(true))
   canvas.addEventListener('keyup', onKey(false))
+  canvas.addEventListener('beforeinput', ev => {
+    // Paste and drop carry text the key path never sees; route it as a produced character run.
+    const data = ev.dataTransfer?.getData('text') ?? ev.data ?? ''
+    if (!data) return
+    ev.preventDefault()
+    for (const ch of data) send(EV_TEXT, 0, 0, ch.codePointAt(0))
+  })
   const applySize = () => {
     const w = canvas.clientWidth || canvas.width, h = canvas.clientHeight || canvas.height
     if (!w || !h) return null
