@@ -14,6 +14,7 @@ Status: pre-alpha scaffold, part of the pure-Blood Skaldsaga ecosystem. See the 
   - `editor.blood` — field-editor bridge (grapheme splices, UTF-16/UTF-8 selection, IME)
   - `trap.blood` — wasm32 trap record decoding and message formatting
 - `docs/abi-v2.md` — the wire contract in prose: 32-word header, 12 planes, record strides and code tables
+- `docs/host-boundary.md` — the Blood/bootstrap split and the Canvas2D draw-command decision
 
 The only non-Blood artifact this repo may ship is the minimal generated browser bootstrap.
 
