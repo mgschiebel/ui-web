@@ -97,6 +97,43 @@ export function execute(ctx, dv, base, words, text) {
   }
 }
 
+// Async host bridge: the module cannot call JS, so requests are pulled, fetched and
+// delivered back. Returns how many replies were delivered.
+export async function pumpRequests(e, handle, fetchImpl = globalThis.fetch) {
+  const dec = new TextDecoder(), enc = new TextEncoder()
+  let done = 0
+  while (Number(e.request_count(handle)) > 0) {
+    const need = Number(e.read_request(handle, 0, 0))
+    if (!need) break
+    const p = e.blood_alloc(need, 16) >>> 0
+    if (!p) break
+    if (Number(e.read_request(handle, p, need)) !== need) { e.blood_free(p, need); break }
+    const dv = new DataView(e.memory.buffer)
+    let at = p
+    const id = Number(dv.getBigUint64(at, true)); at += 8
+    let n = dv.getUint32(at, true); at += 4
+    const method = dec.decode(new Uint8Array(e.memory.buffer, at, n)); at += n
+    n = dv.getUint32(at, true); at += 4
+    const url = dec.decode(new Uint8Array(e.memory.buffer, at, n)); at += n
+    n = dv.getUint32(at, true); at += 4
+    const body = n ? new Uint8Array(e.memory.buffer.slice(at, at + n)) : undefined
+    e.blood_free(p, need)
+    let status = 0, text = ''
+    try {
+      const res = await fetchImpl(url, { method, body })
+      status = res.status
+      text = await res.text()
+    } catch (err) { status = 0; text = String(err && err.message || err) }
+    const bytes = enc.encode(text)
+    const bp = e.blood_alloc(Math.max(bytes.length, 1), 16) >>> 0
+    new Uint8Array(e.memory.buffer, bp, bytes.length).set(bytes)
+    e.deliver_response(handle, BigInt(id), status, bp, bytes.length)
+    e.blood_free(bp, Math.max(bytes.length, 1))
+    done += 1
+  }
+  return done
+}
+
 // Loads the module, opens one surface and drives frames + input until quit.
 export async function start(opts) {
   const { wasm, canvas, onError = err => console.error(err) } = opts
@@ -112,6 +149,7 @@ export async function start(opts) {
   const handle = e.open_surface(width, height, 0)
   if (!handle) throw Error('open_surface failed')
   const ctx = canvas.getContext('2d')
+  const pump = opts.net !== false
   let cmdsPtr = 0, cmdsCap = 0, textPtr = 0, textCap = 0, running = true, timer = 0
   const stop = () => { if (!running) return; running = false; if (timer) clearTimeout(timer); e.close_surface(handle) }
   const frame = (now, kind = 0, mods = 0, a = 0, b = 0) => {
@@ -132,6 +170,7 @@ export async function start(opts) {
   }
   const schedule = res => {
     if (!res.ok) return
+    if (pump) pumpRequests(e, handle, opts.fetch).then(n => { if (n > 0) schedule(frame(performance.now(), EV_TICK)) }).catch(onError)
     if (res.flags & FLAG_ANIMATING) requestAnimationFrame(t => schedule(frame(t, EV_TICK)))
     else if (res.flags & FLAG_HAS_DEADLINE) timer = setTimeout(() => requestAnimationFrame(t => schedule(frame(t, EV_TICK))), Math.max(0, res.deadlineMs - performance.now()))
   }

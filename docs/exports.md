@@ -176,3 +176,32 @@ That investigation also found a real executor bug: `start()` passed the command-
 to `execute`, which iterates commands, so it walked ~12x past the stream into zeroed heap. The
 emitted loader now passes `cmdsCap / CMD_WORDS`, and `execute` documents that its `words` argument is
 a command count.
+
+## Async host bridge (fetch)
+
+The module cannot call JavaScript, so network I/O is a queue in and an inbox out:
+
+- `uiweb.Bridge` (pure Blood) holds outbound `Request`s and delivered `Reply`s:
+  `request(method, url, body) -> id`, `pending()`, `peek_request()`, `pop_request()`,
+  `deliver(id, status, body) -> bool`, `undelivered()`, `pop_reply()`, and
+  `drain(hook)` for the consumer's delivery hook.
+- Consumer exports this fixture provides: `request_count(handle) -> u64`,
+  `read_request(handle, out: [u8]) -> u32` (packed `[id u64][mlen][method][ulen][url][blen][body]`,
+  returns the required length when `out` is short, and **peeks** so a short probe never consumes the
+  request), `deliver_response(handle, id, status, body: [u8]) -> u32`.
+- Generated JS: `pumpRequests(e, handle, fetchImpl = fetch)` pulls every pending request, runs the
+  method/url/body through fetch (a failure becomes status 0 and the error text), and delivers the
+  response body back as UTF-8. `start()` calls it after each frame when `opts.net !== false` and
+  requests one more `EV_TICK` when something was delivered, so the app's next frame shows the reply.
+- The app owns the policy: this fixture queues a `GET https://example.test/hello` when its `Fetch`
+  button is pressed, and its delivery hook (`drain_replies`) copies the body into app state.
+
+`fixtures/hello/bridge_smoke.mjs` (dev-only) plays the bootstrap with a stub fetch: it clicks
+`Fetch`, asserts `request_count == 1`, asserts the stub was called with `GET` and the fixture URL,
+has `pumpRequests` deliver the reply, and then steps a frame.
+
+**Known issue (not tagged):** the queue/pull/deliver path is green
+(`request_count`, `read_request`, `deliver_response` return the expected values and `uiweb.Bridge`
+has unit tests), but the delivered body does not appear in the next frame's text plane — stepping
+after delivery still paints the placeholder. The bridge is therefore committed without a `v0.3.0`
+tag until the app-visible path is proven.

@@ -7,12 +7,15 @@ namespace hello
 @derive(Eq)
 enum Msg {
     None
+    Fetch
     Field { text: str }
 }
 
 struct App {
     rows: u64
     name: str = ""
+    wants_fetch: bool = false
+    status: u32 = 0u32
 }
 
 impl ui.App<Msg> for App {
@@ -33,6 +36,7 @@ impl ui.App<Msg> for App {
         v.col("root", ui.Box { style: panel }, |mut v| {
             v.button_styled("arm", "Arm", raised, Msg.None)
             // A single-line field, so the fixture can exercise edit frames end to end.
+            v.button_styled("fetch", "Fetch", raised, Msg.Fetch)
             v.field("name", "Name", s.name.clone(), ui.FieldSpec { style: well }, { move text => Msg.Field { text: move text } })
             for i in 0u64..s.rows {
                 v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
@@ -42,6 +46,7 @@ impl ui.App<Msg> for App {
     fn on(mut s: App, msg: Msg, mut cmds: ui.Cmds<Msg>) {
         match msg {
             Msg.None => ()
+            Msg.Fetch => s.wants_fetch = true
             Msg.Field { text } => s.name = text.clone()
         }
         let _ = cmds
@@ -61,6 +66,7 @@ struct State {
     runs: Vec<ui.engine.TextRun>
     clips: Vec<ui.engine.ClipRect>
     controls: Vec<ui.engine.A11yNode>
+    bridge: uiweb.Bridge
 }
 
 @export("open_surface")
@@ -77,6 +83,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         runs: Vec.with_capacity<ui.engine.TextRun>(0u64)
         clips: Vec.with_capacity<ui.engine.ClipRect>(0u64)
         controls: Vec.with_capacity<ui.engine.A11yNode>(0u64)
+        bridge: uiweb.Bridge.new()
     })
 }
 
@@ -91,7 +98,14 @@ pub fn step_surface(
 ) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
+    // The consumer's delivery hook and request trigger live here, not in the framework: replies
+    // delivered since the last frame become app state before this frame is built.
+    drain_replies(mut s)
     let h = s.surface.step(mut s.app, now_ns, kind, mods, a, b)
+    if s.app.wants_fetch {
+        s.app.wants_fetch = false
+        let _ = s.bridge.request("GET", "https://example.test/hello", "")
+    }
     let ok = ui.web.write_header(h, mut header)
     if ok == 0u32 { return 0u32 }
     // Refresh the scratch planes to the frame's counts, then paint the whole frame.
@@ -332,4 +346,81 @@ priv fn halves(a: f32, b: f32, c: f32, d: f32) -> simd<f16, 4> {
 priv fn scale_of(reduced: bool) -> f32 {
     let _ = reduced
     1.0
+}
+
+/// The fixture's delivery hook: a delivered reply becomes app state.
+priv fn drain_replies(mut s: State) -> () {
+    loop {
+        match s.bridge.pop_reply() {
+            .Some(r) => {
+                s.app.status = r.status
+                s.app.name = r.body.clone()
+            }
+            .None => return
+        }
+    }
+}
+
+/// Requests the bootstrap has not pulled yet.
+@export("request_count")
+pub fn request_count(handle: u64) -> u64 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u64 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.bridge.pending()
+}
+
+/// Packs the next request as `[id u64][mlen u32][method][ulen u32][url][blen u32][body]`; returns
+/// the byte length written, or the required length when `out` is short.
+@export("read_request")
+pub fn read_request(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    // Peek for the length so a short probe never consumes the request.
+    let .Some(head) = s.bridge.peek_request() else { return 0u32 }
+    let need = 8u64 + 4u64 + head.method.len() + 4u64 + head.url.len() + 4u64 + head.body.len()
+    if out.len() < need { return need.to_u32() }
+    let .Some(r) = s.bridge.pop_request() else { return 0u32 }
+    put_u64(mut out, 0u64, r.id)
+    let at = put_str(mut out, 8u64, r.method)
+    let at2 = put_str(mut out, at, r.url)
+    let at3 = put_str(mut out, at2, r.body)
+    let _ = at3
+    need.to_u32()
+}
+
+/// Delivers one reply for request `id`; `1` when accepted.
+@export("deliver_response")
+pub fn deliver_response(handle: u64, id: u64, status: u32, body: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let text = try { std.text.from_utf8_slice(body)? } catch { std.Malformed => return 0u32 }
+    if s.bridge.deliver(id, status, text) {
+        drain_replies(mut s)
+        1u32
+    } else {
+        0u32
+    }
+}
+
+priv fn put_u64(mut out: [u8], at: u64, v: u64) -> () {
+    let i = 0u64
+    while i < 8u64 {
+        out[at + i] = ((v >> (i * 8u64)) & 0xffu64).to_u8()
+        i += 1u64
+    }
+}
+
+/// Writes `[len u32][bytes]` at `at` and returns the next offset.
+priv fn put_str(mut out: [u8], at: u64, s: str) -> u64 {
+    let len = s.len()
+    out[at] = (len & 0xffu64).to_u8()
+    out[at + 1u64] = ((len >> 8u64) & 0xffu64).to_u8()
+    out[at + 2u64] = ((len >> 16u64) & 0xffu64).to_u8()
+    out[at + 3u64] = ((len >> 24u64) & 0xffu64).to_u8()
+    let i = 0u64
+    while i < len {
+        out[at + 4u64 + i] = s.byte(i)
+        i += 1u64
+    }
+    at + 4u64 + len
 }

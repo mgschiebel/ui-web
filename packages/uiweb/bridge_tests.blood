@@ -1,0 +1,39 @@
+/// Bridge queue/inbox behaviour and the consumer delivery hook.
+namespace uiweb
+
+test "requests queue in order and pull one at a time" {
+    let b = Bridge.new()
+    let first = b.request("GET", "https://example.test/a", "")
+    let second = b.request("POST", "https://example.test/b", "payload")
+    assert first == 1u64
+    assert second == 2u64
+    assert b.pending() == 2u64
+    let .Some(a) = b.pop_request() else { assert false; return }
+    assert a.id == 1u64
+    assert a.method == "GET"
+    assert a.url == "https://example.test/a"
+    assert a.body == ""
+    assert b.pending() == 1u64
+    let .Some(c) = b.pop_request() else { assert false; return }
+    assert c.id == 2u64
+    assert c.method == "POST"
+    assert c.body == "payload"
+    assert b.pending() == 0u64
+    match b.pop_request() {
+        .None => ()
+        _ => assert false
+    }
+}
+
+test "replies deliver once, reject unknown ids, and drain through the hook" {
+    let b = Bridge.new()
+    let id = b.request("GET", "https://example.test/x", "")
+    assert !b.deliver(0u64, 200u32, "no id")
+    assert !b.deliver(id + 9u64, 200u32, "unknown")
+    assert b.deliver(id, 200u32, "hello")
+    assert b.undelivered() == 1u64
+    assert b.drain { r => assert r.status == 200u32 } == 1u64
+    assert b.undelivered() == 0u64
+    // A second drain sees nothing.
+    assert b.drain { r => assert r.id == 0u64 } == 0u64
+}

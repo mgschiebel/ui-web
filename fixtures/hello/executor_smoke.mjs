@@ -51,8 +51,9 @@ assert.ok(fonts.every(f => f.includes('px') && !f.includes('{s}')), 'font size s
 const colors = calls.filter(c => c[0] === 'set:fillStyle').map(c => c[1])
 assert.ok(colors.every(c => typeof c !== 'string' || c.startsWith('rgba(') || c === 'transparent'), 'colors formatted')
 // An input frame: click the text field, then re-execute the new command stream.
-const controlsPtr = alloc(2 * 64)
-const nctrl = e.read_surface_controls(handle, controlsPtr, 2)
+const nctrlWant = new DataView(e.memory.buffer).getUint32(headerPtr + 44, true)
+const controlsPtr = alloc(Math.max(nctrlWant, 1) * 64)
+const nctrl = e.read_surface_controls(handle, controlsPtr, nctrlWant)
 let fieldX = 0, fieldY = 0
 for (let i = 0; i < nctrl; i++) {
   const p = controlsPtr + i * 64

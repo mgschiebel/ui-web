@@ -1,0 +1,58 @@
+// Dev-only smoke test for the async host bridge: the fixture app queues a GET when its
+// `Fetch` button is clicked, this script plays the bootstrap role with a stub fetch, and the
+// delivered body must reach the app's state and the next painted frame.
+//   blood build fixtures/hello --target wasm32-unknown-unknown --emit cdylib -o fixtures/hello/hello.wasm
+//   node fixtures/hello/bridge_smoke.mjs fixtures/hello/hello.wasm
+import { readFile } from 'node:fs/promises'
+import assert from 'node:assert/strict'
+import { pumpRequests } from './bootstrap.js'
+
+const bytes = await readFile(process.argv[2] ?? '/home/mike/projects/ui-web/fixtures/hello/hello.wasm')
+const { instance } = await WebAssembly.instantiate(bytes, {})
+const e = instance.exports
+const alloc = n => { const p = e.blood_alloc(n, 16) >>> 0; assert.ok(p > 0); return p }
+const handle = e.open_surface(360, 320, 0)
+const hp = alloc(128)
+const step = (kind, a = 0, b = 0) => assert.equal(e.step_surface(handle, BigInt(Date.now()) * 1000n, kind, 0, a, b, hp, 32), 1, `step ${kind}`)
+const header = () => new DataView(e.memory.buffer)
+
+step(1)
+// Find the Fetch button by name: controls carry label offsets into the names plane.
+const nctrl = header().getUint32(hp + 44, true)
+const namesBytes = header().getUint32(hp + 48, true)
+const ctrlPtr = alloc(nctrl * 64)
+assert.equal(e.read_surface_controls(handle, ctrlPtr, nctrl), nctrl)
+const namesPtr = alloc(Math.max(namesBytes, 1))
+assert.equal(e.read_surface_names(handle, namesPtr, namesBytes), namesBytes)
+const label = i => {
+  const dv = new DataView(e.memory.buffer)
+  const at = dv.getUint32(ctrlPtr + i * 64 + 32, true)
+  const len = dv.getUint32(ctrlPtr + i * 64 + 36, true)
+  return new TextDecoder().decode(new Uint8Array(e.memory.buffer, namesPtr + at, len))
+}
+let fetchBtn = null
+for (let i = 0; i < nctrl; i++) if (label(i) === 'Fetch') fetchBtn = i
+assert.ok(fetchBtn !== null, `Fetch button found (labels: ${[...Array(nctrl)].map((_, i) => label(i)).join(',')})`)
+const dv0 = new DataView(e.memory.buffer)
+const bx = dv0.getFloat32(ctrlPtr + fetchBtn * 64 + 16, true) + dv0.getFloat32(ctrlPtr + fetchBtn * 64 + 24, true) / 2
+const by = dv0.getFloat32(ctrlPtr + fetchBtn * 64 + 20, true) + dv0.getFloat32(ctrlPtr + fetchBtn * 64 + 28, true) / 2
+step(4, Math.round(bx * 16), Math.round(by * 16))
+step(5, Math.round(bx * 16), Math.round(by * 16))
+assert.equal(Number(e.request_count(handle)), 1, 'app queued a request')
+
+// Play bootstrap: stub fetch, then let pumpRequests deliver it back through the module.
+const calls = []
+const stub = async (url, init) => { calls.push([url, init.method]); return { status: 200, text: async () => 'fetched body' } }
+assert.equal(await pumpRequests(e, handle, stub), 1, 'one reply delivered')
+assert.deepEqual(calls, [['https://example.test/hello', 'GET']])
+assert.equal(Number(e.request_count(handle)), 0)
+
+// The delivery hook turned the body into app state, which the next frame paints.
+step(1)
+const textBytes = header().getUint32(hp + 40, true)
+const textPtr = alloc(Math.max(textBytes, 1))
+assert.equal(e.text_base(handle, textPtr, textBytes), textBytes)
+const text = new TextDecoder().decode(new Uint8Array(e.memory.buffer, textPtr, textBytes))
+assert.ok(text.includes('fetched body'), `reply reached the frame (saw ${JSON.stringify(text)})`)
+assert.equal(e.close_surface(handle), 1)
+console.log(`bridge ok: ${calls.length} fetch, body ${JSON.stringify(text.slice(0, 40))}`)

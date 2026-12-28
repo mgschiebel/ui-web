@@ -1,0 +1,131 @@
+/// Async host bridge: the wasm module cannot call JavaScript, so requests queue here, the
+/// bootstrap pulls one at a time, performs the fetch and delivers the reply back in.
+///
+/// Only the wire is defined here; the consumer app decides what to ask for and what a reply means
+/// through its own delivery hook.
+namespace uiweb
+
+/// One outbound request, as pulled by the bootstrap.
+pub struct Request {
+    id: u64
+    method: str
+    url: str
+    body: str
+}
+
+/// One delivered reply, waiting for the consumer's hook.
+pub struct Reply {
+    id: u64
+    status: u32
+    body: str
+}
+
+/// Request queue and reply inbox for one window.
+pub struct Bridge {
+    priv next_id: u64 = 1u64
+    priv queued: Vec<Request> = []
+    priv delivered: Vec<Reply> = []
+}
+
+pub fn Bridge.new() -> Bridge {
+    Bridge {}
+}
+
+/// Queues a request; returns its id. `method` is an HTTP method, `body` may be empty.
+pub fn Bridge.request(mut b: Bridge, method: str, url: str, body: str) -> u64 {
+    let id = b.next_id
+    b.next_id += 1u64
+    b.queued.push(Request {
+        id: id
+        method: method.clone()
+        url: url.clone()
+        body: body.clone()
+    })
+    id
+}
+
+/// Requests the bootstrap has not pulled yet.
+pub fn Bridge.pending(b: Bridge) -> u64 {
+    b.queued.len()
+}
+
+/// Replies the consumer has not drained yet.
+pub fn Bridge.undelivered(b: Bridge) -> u64 {
+    b.delivered.len()
+}
+
+/// The next request without removing it, so a caller can size its buffer first.
+pub fn Bridge.peek_request(b: Bridge) -> Option<Request> {
+    if b.queued.is_empty() { return .None }
+    let head = b.queued[0u64]
+    .Some(Request {
+        id: head.id
+        method: head.method.clone()
+        url: head.url.clone()
+        body: head.body.clone()
+    })
+}
+
+/// Pulls the next request for the bootstrap; `.None` when the queue is empty.
+pub fn Bridge.pop_request(mut b: Bridge) -> Option<Request> {
+    if b.queued.is_empty() { return .None }
+    // `Vec` has no front-pop: copy the head out and shift the tail down one slot.
+    let id = b.queued[0u64].id
+    let method = b.queued[0u64].method.clone()
+    let url = b.queued[0u64].url.clone()
+    let body = b.queued[0u64].body.clone()
+    let kept = b.queued.len() - 1u64
+    let next = Vec.with_capacity<Request>(kept)
+    let i = 1u64
+    while i <= kept {
+        let item = b.queued[i]
+        next.push(Request {
+            id: item.id
+            method: item.method.clone()
+            url: item.url.clone()
+            body: item.body.clone()
+        })
+        i += 1u64
+    }
+    b.queued = move next
+    .Some(Request { id: id, method: move method, url: move url, body: move body })
+}
+
+/// Delivers a reply for request `id`; false when the id was never queued.
+pub fn Bridge.deliver(mut b: Bridge, id: u64, status: u32, body: str) -> bool {
+    if id == 0u64 || id >= b.next_id { return false }
+    b.delivered.push(Reply { id: id, status: status, body: body.clone() })
+    true
+}
+
+/// Pops the next unread reply.
+pub fn Bridge.pop_reply(mut b: Bridge) -> Option<Reply> {
+    if b.delivered.is_empty() { return .None }
+    let id = b.delivered[0u64].id
+    let status = b.delivered[0u64].status
+    let body = b.delivered[0u64].body.clone()
+    let kept = b.delivered.len() - 1u64
+    let next = Vec.with_capacity<Reply>(kept)
+    let i = 1u64
+    while i <= kept {
+        let item = b.delivered[i]
+        next.push(Reply { id: item.id, status: item.status, body: item.body.clone() })
+        i += 1u64
+    }
+    b.delivered = move next
+    .Some(Reply { id: id, status: status, body: move body })
+}
+
+/// Hands every unread reply to `hook` and returns how many it saw, the consumer-side delivery hook.
+pub fn Bridge.drain(mut b: Bridge, hook: Reply -> ()) -> u64 {
+    let n = 0u64
+    loop {
+        match b.pop_reply() {
+            .Some(r) => {
+                hook(r)
+                n += 1u64
+            }
+            .None => return n
+        }
+    }
+}
