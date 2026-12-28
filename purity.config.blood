@@ -1,0 +1,6 @@
+Config {
+    allow_urls: ["https://github.com/anomalyco/blood.git"]
+    allow_owners: ["github.com/mgschiebel/"]
+    allow_ffi: ["ui", "ui.web", "uiweb"]
+    ignore: []
+}
