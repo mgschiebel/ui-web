@@ -1,22 +1,22 @@
-/// Browser host lifecycle over `ui.web.Surface`: the pairing of one retained surface with the app it
+/// Browser host lifecycle over `uiweb.Surface`: the pairing of one retained surface with the app it
 /// drives, so the wasm export layer has a single owner per window handle.
 ///
 /// Ported from `pkg/ui/web/js/window.js` (ui.web v0.0.25). What `window.js` does in JS —
 /// instantiate, trap-guard, grow plane buffers, decode planes into JS objects — is either bootstrap
-/// plumbing or already handled by `ui.web.Surface`; what remains is handle ownership, one frame per
+/// plumbing or already handled by `uiweb.Surface`; what remains is handle ownership, one frame per
 /// call, and the ABI v2 header write.
 namespace uiweb
 
 /// One open browser window: the surface and the app it steps.
 pub struct Host<A, Msg> {
-    surface: ui.web.Surface<Msg>
+    surface: uiweb.Surface<Msg>
     app: A
 }
 
 /// Opens a host with `DEFAULT_CAPACITY` reserved slots.
 pub fn Host.open<A, Msg: std.Clone>(move app: A, width: f32, height: f32, reduced: bool) -> Host<A, Msg> {
     Host {
-        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+        surface: uiweb.Surface.open<Msg>(width, height, reduced)
         app: move app
     }
 }
@@ -35,7 +35,7 @@ pub fn Host.step<A: ui.App<Msg>, Msg: std.Clone>(
     let header = surface.step(mut app, now_ns, kind, mods, a, b)
     h.surface = move surface
     h.app = move app
-    ui.web.write_header(header, mut out)
+    write_header(header, mut out)
 }
 
 /// Routes one committed field edit; false when the surface rejects it.
@@ -57,7 +57,7 @@ pub fn Host.edit<A: ui.App<Msg>, Msg: std.Clone>(
 }
 
 /// The surface this host drives, for the plane copies the export layer exposes.
-pub fn Host.surface<A, Msg>(h: Host<A, Msg>) -> view ui.web.Surface<Msg> from { h } {
+pub fn Host.surface<A, Msg>(h: Host<A, Msg>) -> view uiweb.Surface<Msg> from { h } {
     h.surface
 }
 

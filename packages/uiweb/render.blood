@@ -42,7 +42,7 @@ pub fn suppression_targets(
             y: c.y
             w: c.w
             h: c.h
-            overlay: c.flags & ui.web.CTRL_OVERLAY != 0u8
+            overlay: c.flags & CTRL_OVERLAY != 0u8
         }
         let field = if c.role == ROLE_TEXT_FIELD { Option<FocusTarget>.Some(target) } else { Option<FocusTarget>.None }
         let pointer = if pointer_focus { Option<FocusTarget>.Some(target) } else { Option<FocusTarget>.None }

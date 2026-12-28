@@ -209,61 +209,25 @@ protocol is complete and the remaining gap is that the draw pass after delivery 
 around `s.app`, not to `uiweb.Bridge` or the fetch path (`uiweb.Bridge` is unit tested and
 `bridge_smoke.mjs` asserts queue, stub fetch, delivery and app state).
 
-### Painted-run evidence
+### `uiweb.Surface` (ported) and `invalidate`
 
-Reading the *runs* plane instead of the text plane settles it: on the frame after delivery the
-painted runs are `["Arm", "Fetch", "Name"...]` (the pre-delivery declarations), while `app_name`
-reads back `"fetched body"` from the same hot box. So the box holds the delivered state and the
-draw pass paints the pre-delivery app: the stale copy is on the fixture's step path
-(`try_box_take` → `surface.step(mut s.app)` → `defer box_put`), not in the bridge or the fetch path.
+`ui` only rebuilds a view when the scene is dirty: change app state outside `App.on` (a delivered
+fetch reply) and every later step reuses the first draft. `ui/step.blood` documents the required
+call, `Scene.invalidate`, but upstream `ui.web.Surface` keeps its scene private and cannot be asked.
 
-`bridge_smoke.mjs` therefore asserts the bridge end to end at the state level and stops there; the
-painted assertion is a separate, open question about how the app reaches `Surface.step` and gets the
-tag when it is answered.
-
-### Draw-path instrumentation
-
-`debug_lens` publishes the name length `step_surface` sees immediately **before** and **after**
-`surface.step`, and the frame also painted that length as text. After delivery: before = 12,
-after = 12, painted = 0. Switching the fixture from `impl ui.App`/`Surface.step` to upstream
-`frame.blood`'s `Surface.step_with(mut s.app, .., draw, on)` reproduces it exactly, so it is not the
-handle, the closures or the `App` dispatch: the draw inside the step renders the *first* frame's
-app (every bound string stays at its initial value, while constants paint, and `app_name` reads the
-delivered state back from the box). The remaining candidate is `ui.web.Surface.step` ->
-`ui.Scene.step` reusing the first staged draft instead of re-drawing with the passed app.
-
-`bridge_smoke.mjs` keeps asserting the state-level bridge; the painted assertion stays out and
-`v0.3.0` is not tagged until the step path paints the state it is given.
-
-### Reproduction: upstream needs `Scene.invalidate`
-
-The stale draw reproduces with **no `uiweb` code at all**, in a scratch app stepped directly:
+So this repo ports the surface: `packages/uiweb/surface.blood` is `pkg/ui/web/surface.blood`
+(ui.web v0.0.25, MIT) with the same ABI v2 projection and one addition:
 
 ```blood
-let app = ProbeApp { label: "one" }
-let w = ui.Scene.open<ProbeMsg>(64u64, 320.0, 200.0)
-let _ = w.step(app, mut sh, ui.OutlineText {})   // decl bytes: "one"
-app.label = "two"
-let _ = w.step(app, mut sh, ui.OutlineText {})   // still "one"
-let _ = w.step(app, mut sh, ui.OutlineText {})   // still "one"
+pub fn Surface.invalidate<Msg>(mut s: Surface<Msg>) -> () { s.win.invalidate() }
 ```
 
-The same happens through `ui.web.Surface.step` (and `step_with`), so the bridge, the hot box, the
-fixture and this package's `Host` are all innocent: `ui` only rebuilds a view when the scene is
-dirty, and an out-of-band state change (a fetched reply landing in app state) never marks it.
-`ui/step.blood` documents the required call:
+`uiweb.Host` and the fixture drive `uiweb.Surface`, and the fixture's delivery hook calls
+`invalidate()` after copying a reply into app state, so the next step rebuilds.
 
-```blood
-/// Marks app state dirty after an external mutation outside `App.on` (such as draining async I/O),
-/// discarding any staged draft view and scheduling a `.Rebuild`.
-pub fn Scene.invalidate<Msg>(mut w: ui.Scene<Msg>)
-```
+Regression tests in `packages/uiweb/surface_tests.blood` pin both halves: a step after an
+uninvalidated mutation keeps the first draft, and a step after `invalidate()` paints the new value;
+`SurfaceWire` still measures `STRIDE_SURFACE` (64) and `HEADER_WORDS` stays 32.
 
-`ui.web.Surface` does not expose it (its `win` is private), so this repo cannot call it. Options for
-the coordinator: (a) upstream patch adding `Surface.invalidate` forwarding to `win.invalidate` —
-the smallest correct fix; (b) a `uiweb` surface that drives `ui.Scene` directly and reuses
-`ui.engine` projection, which duplicates `pkg/ui/web/surface.blood`; (c) an event that forces a
-relayout after delivery, which is a guess until measured.
-
-`v0.3.0` stays untagged: the bridge is proven at the state level, the painted frame is blocked on
-(a).
+`bridge_smoke.mjs` proves the whole loop and asserts the painted frame: after the stub fetch the
+text **runs** (not just app state) include `fetched body`.

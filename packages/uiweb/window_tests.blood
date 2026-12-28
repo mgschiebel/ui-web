@@ -38,7 +38,7 @@ test "a stepped host writes an ABI v2 header whose counts match the surface plan
     let text = Vec.with_capacity<u8>(0u64)
     let controls = Vec.with_capacity<ui.engine.A11yNode>(0u64)
     let names = Vec.with_capacity<u8>(0u64)
-    let surfaces = Vec.with_capacity<ui.web.SurfaceWire>(0u64)
+    let surfaces = Vec.with_capacity<SurfaceWire>(0u64)
     let surface = h.surface()
     assert surface.copy_quads(mut quads) == header[2u64]
     assert surface.copy_runs(mut runs) == header[5u64]

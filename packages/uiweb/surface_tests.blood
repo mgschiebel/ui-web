@@ -1,0 +1,49 @@
+/// Regression tests for the ported surface: the ABI v2 projection matches `ui.web`'s, and
+/// `Surface.invalidate` makes a step repaint app state changed outside `App.on`.
+namespace uiweb
+
+@derive(Copy, Eq)
+enum SurfaceMsg { None }
+
+struct SurfaceApp {
+    label: str
+}
+
+impl ui.App<SurfaceMsg> for SurfaceApp {
+    fn draw(s: SurfaceApp, mut v: ui.View<SurfaceMsg>) {
+        v.col("root", ui.Box {}, |mut v| { v.text("t", s.label.clone(), ui.StyleId.none()) })
+    }
+    fn on(mut s: SurfaceApp, msg: SurfaceMsg, mut cmds: ui.Cmds<SurfaceMsg>) {
+        let _ = msg
+        let _ = s
+        let _ = cmds
+    }
+}
+
+priv fn declared(surface: Surface<SurfaceMsg>, bytes: u32) -> str {
+    let buf = Vec.filled<u8>(bytes.to_u64(), 0u8)
+    let _ = surface.copy_text(mut buf)
+    std.text.from_utf8_lossy(buf.view_of())
+}
+
+test "invalidate repaints app state mutated between steps" {
+    let app = SurfaceApp { label: "one" }
+    let surface = Surface.open<SurfaceMsg>(320.0, 200.0, false)
+    let h1 = surface.step(mut app, 1_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h1.text_bytes).contains("one")
+    // Without invalidation a step keeps the first draft (ui's rule for out-of-band changes).
+    app.label = "two"
+    let h2 = surface.step(mut app, 2_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h2.text_bytes).contains("one")
+    // Marking the scene dirty rebuilds it.
+    app.label = "three"
+    surface.invalidate()
+    let h3 = surface.step(mut app, 3_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h3.text_bytes).contains("three")
+}
+
+test "the ported projection keeps the ABI v2 sizes" {
+    assert std.mem.size_of<SurfaceWire>() == STRIDE_SURFACE
+    assert HEADER_WORDS == 32u64
+    assert ABI_VERSION == 2u32
+}

@@ -21,7 +21,7 @@ pub struct DomPatch {
     selection: Option<Selection>
 }
 
-/// One committed edit routed into `ui.web.Surface.edit` (UTF-8 byte offsets).
+/// One committed edit routed into `uiweb.Surface.edit` (UTF-8 byte offsets).
 pub struct Edit {
     op: u32
     anchor: u32

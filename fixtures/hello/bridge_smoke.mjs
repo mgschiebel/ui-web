@@ -59,5 +59,21 @@ assert.equal(appName(), 'fetched body', 'delivery hook reached app state')
 step(1)
 assert.equal(appName(), 'fetched body', 'app state persists across a frame')
 const finalName = appName()
+// Painted proof: the frame drawn after delivery must carry the body as a text run.
+const runsCount = header().getUint32(hp + 20, true)
+const runsPtr = alloc(Math.max(runsCount, 1) * 64)
+assert.equal(e.read_surface_runs(handle, runsPtr, runsCount), runsCount, 'runs copied')
+const tlen = header().getUint32(hp + 40, true)
+const tptr = alloc(Math.max(tlen, 1))
+assert.equal(e.text_base(handle, tptr, tlen), tlen)
+const dec = new TextDecoder()
+const runTexts = []
+for (let i = 0; i < runsCount; i++) {
+  const d = new DataView(e.memory.buffer)
+  const off = d.getUint32(runsPtr + i * 64 + 32, true)
+  const len = d.getUint32(runsPtr + i * 64 + 36, true)
+  if (off + len <= tlen) runTexts.push(dec.decode(new Uint8Array(e.memory.buffer, tptr + off, len)))
+}
+assert.ok(runTexts.includes('fetched body'), `painted run carries the body (runs: ${JSON.stringify(runTexts)})`)
 assert.equal(e.close_surface(handle), 1)
 console.log(`bridge ok: ${calls.length} fetch, app state ${JSON.stringify(finalName)}`)

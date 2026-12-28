@@ -72,7 +72,7 @@ struct State {
     height: f32
     scale: f32
     app: App
-    surface: ui.web.Surface<Msg>
+    surface: uiweb.Surface<Msg>
     cmds: uiweb.CmdBuf
     quads: Vec<ui.engine.QuadInst>
     strokes: Vec<ui.engine.StrokeInst>
@@ -91,7 +91,7 @@ pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
         height: height
         scale: scale_of(reduced)
         app: App { rows: 3u64 }
-        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+        surface: uiweb.Surface.open<Msg>(width, height, reduced)
         cmds: uiweb.CmdBuf.new()
         quads: Vec.with_capacity<ui.engine.QuadInst>(0u64)
         strokes: Vec.with_capacity<ui.engine.StrokeInst>(0u64)
@@ -125,7 +125,7 @@ pub fn step_surface(
         s.app.wants_fetch = false
         let _ = s.bridge.request("GET", "https://example.test/hello", "")
     }
-    let ok = ui.web.write_header(h, mut header)
+    let ok = uiweb.write_header(h, mut header)
     if ok == 0u32 { return 0u32 }
     // Refresh the scratch planes to the frame's counts, then paint the whole frame.
     if h.quads.to_u64() > s.quads.len() {
@@ -283,7 +283,7 @@ pub fn read_surface_names(handle: u64, mut out: [u8]) -> u32 {
 }
 
 @export("read_surface_surfaces")
-pub fn read_surface_surfaces(handle: u64, mut out: [ui.web.SurfaceWire]) -> u32 {
+pub fn read_surface_surfaces(handle: u64, mut out: [uiweb.SurfaceWire]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
     let len = out.len()
@@ -374,6 +374,9 @@ priv fn drain_replies(mut s: State) -> () {
             .Some(r) => {
                 s.app.status = r.status
                 s.app.name = r.body.clone()
+                // App state changed outside App.on: mark the scene dirty so the next step rebuilds
+                // instead of reusing the last draft (ui.Scene.invalidate).
+                s.surface.invalidate()
             }
             .None => return
         }
