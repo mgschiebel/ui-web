@@ -1,0 +1,12 @@
+ui-web
+Copyright (C) 2026 Michael Schiebel
+
+This repository is a pure-Blood port of the browser host in `pkg/ui.web`
+from the Blood programming language repository:
+
+  https://github.com/anomalyco/blood
+  Copyright (C) 2026 Anomaly
+  Licensed under the MIT License.
+
+The original MIT copyright and permission notice is preserved in this
+repository. Changes from the original are marked in the port.
