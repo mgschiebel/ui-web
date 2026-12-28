@@ -146,3 +146,17 @@ test "decode_wakeup collapses the flag pair into one legal state" {
         _ => assert false
     }
 }
+
+test "pinned strides are the real ui record sizes" {
+    assert std.mem.size_of<ui.engine.QuadInst>() == STRIDE_QUAD
+    assert std.mem.size_of<ui.engine.TriInst>() == STRIDE_TRI
+    assert std.mem.size_of<ui.engine.IconRun>() == STRIDE_ICON
+    assert std.mem.size_of<ui.engine.TextRun>() == STRIDE_RUN
+    assert std.mem.size_of<ui.engine.GlyphInst>() == STRIDE_GLYPH
+    assert std.mem.size_of<ui.engine.StrokeInst>() == STRIDE_STROKE
+    assert std.mem.size_of<ui.engine.ImageInst>() == STRIDE_IMAGE
+    assert std.mem.size_of<ui.engine.ClipRect>() == STRIDE_CLIP
+    assert std.mem.size_of<ui.engine.A11yNode>() == STRIDE_CONTROL
+    assert std.mem.size_of<ui.web.SurfaceWire>() == STRIDE_SURFACE
+    assert std.mem.size_of<ui.engine.FrameUniforms>() == STRIDE_UNIFORMS
+}

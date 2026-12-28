@@ -1,0 +1,67 @@
+/// Browser host lifecycle over `ui.web.Surface`: the pairing of one retained surface with the app it
+/// drives, so the wasm export layer has a single owner per window handle.
+///
+/// Ported from `pkg/ui/web/js/window.js` (ui.web v0.0.25). What `window.js` does in JS —
+/// instantiate, trap-guard, grow plane buffers, decode planes into JS objects — is either bootstrap
+/// plumbing or already handled by `ui.web.Surface`; what remains is handle ownership, one frame per
+/// call, and the ABI v2 header write.
+namespace uiweb
+
+/// One open browser window: the surface and the app it steps.
+pub struct Host<A, Msg> {
+    surface: ui.web.Surface<Msg>
+    app: A
+}
+
+/// Opens a host with `DEFAULT_CAPACITY` reserved slots.
+pub fn Host.open<A, Msg: std.Clone>(move app: A, width: f32, height: f32, reduced: bool) -> Host<A, Msg> {
+    Host {
+        surface: ui.web.Surface.open<Msg>(width, height, reduced)
+        app: move app
+    }
+}
+
+/// Steps one frame and serializes its header into `out`; returns 1 on success, 0 if `out` is short.
+pub fn Host.step<A: ui.App<Msg>, Msg: std.Clone>(
+    mut h: Host<A, Msg>,
+    now_ns: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    mut out: [u32],
+) -> u32 {
+    let (surface, app) = (h.surface, h.app)
+    let header = surface.step(mut app, now_ns, kind, mods, a, b)
+    h.surface = move surface
+    h.app = move app
+    ui.web.write_header(header, mut out)
+}
+
+/// Routes one committed field edit; false when the surface rejects it.
+pub fn Host.edit<A: ui.App<Msg>, Msg: std.Clone>(
+    mut h: Host<A, Msg>,
+    id: u64,
+    time_ns: u64,
+    basis: u64,
+    command: u32,
+    anchor: u32,
+    caret: u32,
+    data: [u8],
+) -> bool {
+    let (surface, app) = (h.surface, h.app)
+    let ok = surface.edit(mut app, id, time_ns, basis, command, anchor, caret, data)
+    h.surface = move surface
+    h.app = move app
+    ok
+}
+
+/// The surface this host drives, for the plane copies the export layer exposes.
+pub fn Host.surface<A, Msg>(h: Host<A, Msg>) -> view ui.web.Surface<Msg> from { h } {
+    h.surface
+}
+
+/// The app this host drives.
+pub fn Host.app<A, Msg>(h: Host<A, Msg>) -> view A from { h } {
+    h.app
+}

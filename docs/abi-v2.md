@@ -135,8 +135,9 @@ against and must match the field's current `text_rev`.
 ## Record field offsets
 
 Pinned upstream by `abi_check.js` against `pkg/ui`'s C ABI (`ui_types.h`) and packed structs. The
-port consumes these layouts from `ui`/`ui.web` types rather than redefining them; once those
-dependencies are wired, size and offset asserts come from `std.mem.size_of` / `std.mem.offset_of`.
+port consumes these layouts from `ui`/`ui.web` types rather than redefining them; `abi_tests.blood`
+asserts every stride against `std.mem.size_of` of the real type. Field offsets are not re-asserted
+here: they come from the same struct definitions the offsets above are documented from.
 
 `QuadInst` (80): rect 0, clip 16, kind 32, flags 36, radii 40, border 48, fill 56, secondInk 64,
 shadow 72.

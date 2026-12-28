@@ -1,0 +1,65 @@
+/// Conformance tests for the host lifecycle in `window.blood`: a stepped frame writes an ABI v2
+/// header whose plane counts are the counts the surface actually holds, and the edit path stays
+/// closed for unknown nodes.
+namespace uiweb
+
+@derive(Copy, Eq)
+enum HostMsg { None }
+
+@derive(Copy)
+struct RowApp { rows: u64 }
+
+impl ui.App<HostMsg> for RowApp {
+    fn draw(s: RowApp, mut v: ui.View<HostMsg>) {
+        v.col("root", ui.Box {}, |mut v| {
+            v.button("arm", "Arm", HostMsg.None)
+            for i in 0u64..s.rows {
+                v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
+            }
+        })
+    }
+    fn on(mut s: RowApp, msg: HostMsg, mut _cmds: ui.Cmds<HostMsg>) {
+        let _ = msg
+        let _ = s
+    }
+}
+
+test "a stepped host writes an ABI v2 header whose counts match the surface planes" {
+    let h = Host.open(RowApp { rows: 3u64 }, 400.0, 300.0, false)
+    let header = [0u32; 32]
+    assert h.step(1_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut header) == 1u32
+    assert header[0u64] == ABI_VERSION
+    // A populated frame renders something and exposes at least the button as a control.
+    assert header[2u64] > 0u32
+    assert header[11u64] > 0u32
+    // Every plane count in the header is the count the surface copies out.
+    let quads = Vec.with_capacity<ui.engine.QuadInst>(0u64)
+    let runs = Vec.with_capacity<ui.engine.TextRun>(0u64)
+    let text = Vec.with_capacity<u8>(0u64)
+    let controls = Vec.with_capacity<ui.engine.A11yNode>(0u64)
+    let names = Vec.with_capacity<u8>(0u64)
+    let surfaces = Vec.with_capacity<ui.web.SurfaceWire>(0u64)
+    let surface = h.surface()
+    assert surface.copy_quads(mut quads) == header[2u64]
+    assert surface.copy_runs(mut runs) == header[5u64]
+    assert surface.copy_text(mut text) == header[10u64]
+    assert surface.copy_controls(mut controls) == header[11u64]
+    assert surface.copy_names(mut names) == header[12u64]
+    assert surface.copy_surfaces(mut surfaces) == header[13u64]
+}
+
+test "a frame with no room for the header reports failure instead of truncating" {
+    let h = Host.open(RowApp { rows: 0u64 }, 100.0, 100.0, false)
+    let short = [0u32; 4]
+    assert h.step(1_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut short) == 0u32
+    assert short[0u64] == 0u32
+}
+
+test "edits for unknown nodes are rejected" {
+    let h = Host.open(RowApp { rows: 1u64 }, 200.0, 100.0, false)
+    let header = [0u32; 32]
+    assert h.step(1_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut header) == 1u32
+    assert !h.edit(0u64, 2_000_000u64, 0u64, EDIT_TYPE, 0u32, 0u32, "x")
+    // An out-of-range wire command is rejected even for a live node id.
+    assert !h.edit(1u64, 2_000_000u64, 0u64, 99u32, 0u32, 0u32, "x")
+}
