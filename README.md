@@ -15,6 +15,8 @@ Status: pre-alpha scaffold, part of the pure-Blood Skaldsaga ecosystem. See the 
   - `trap.blood` — wasm32 trap record decoding and message formatting
   - `cmd.blood` — device-independent draw-command records and builder
   - `render.blood` — quad painting (clips, suppression, bands, shadows) as commands
+  - `stroke.blood` — line/bezier/arc strokes (trim windows, caps, dashes) as commands
+  - `labels.blood` — text-run painting (clip union, alignment, banded y-scale) as commands
 - `docs/abi-v2.md` — the wire contract in prose: 32-word header, 12 planes, record strides and code tables
 - `docs/host-boundary.md` — the Blood/bootstrap split and the Canvas2D draw-command decision
 

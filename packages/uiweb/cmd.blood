@@ -36,6 +36,32 @@ pub const CMD_FILL_STYLE_LINEAR: u32 = 11u32
 pub const CMD_SHADOW: u32 = 12u32
 /// Stroke the current path: `c0` = packed rgba, `f0` = line width.
 pub const CMD_STROKE: u32 = 13u32
+/// `beginPath()`.
+pub const CMD_BEGIN_PATH: u32 = 14u32
+/// `moveTo(f0, f1)`.
+pub const CMD_MOVE_TO: u32 = 15u32
+/// `lineTo(f0, f1)`.
+pub const CMD_LINE_TO: u32 = 16u32
+/// `quadraticCurveTo(f0, f1, f2, f3)`.
+pub const CMD_QUAD_TO: u32 = 17u32
+/// `arc(f0, f1, f2, f3, f4, ccw=f5 != 0)`.
+pub const CMD_ARC: u32 = 18u32
+/// Line geometry: `f0` = cap (0 butt, 1 round), `f1` = join (0 round, 1 bevel, 2 miter).
+pub const CMD_LINE_STYLE: u32 = 19u32
+/// Stroke dash: `f0` = on, `f1` = off, `f2` = phase; `f0 == 0 && f1 == 0` clears the dash.
+pub const CMD_DASH: u32 = 20u32
+/// Text font: `c0` = face slot, `f0` = size in points.
+pub const CMD_FONT: u32 = 21u32
+/// Text alignment: `f0` = 0 left, 1 center, 2 right.
+pub const CMD_TEXT_ALIGN: u32 = 22u32
+/// Text baseline: `f0` = 0 middle (the only baseline the host uses).
+pub const CMD_TEXT_BASELINE: u32 = 23u32
+/// `fillText(text plane [c0, c0+c1), f0, f1)`.
+pub const CMD_TEXT: u32 = 24u32
+/// `translate(f0, f1)`.
+pub const CMD_TRANSLATE: u32 = 25u32
+/// `scale(f0, f1)`.
+pub const CMD_SCALE: u32 = 26u32
 
 /// Append-only command buffer.
 pub struct CmdBuf {
@@ -205,4 +231,56 @@ priv fn CmdBuf.push_tagged(
     c.words.push(f6.to_bits())
     c.words.push(f7.to_bits())
     c.words.push(0u32)
+}
+
+pub fn CmdBuf.begin_path(mut c: CmdBuf) -> () {
+    c.push_tagged(CMD_BEGIN_PATH, 0u32, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.move_to(mut c: CmdBuf, x: f32, y: f32) -> () {
+    c.push_tagged(CMD_MOVE_TO, 0u32, 0u32, x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.line_to(mut c: CmdBuf, x: f32, y: f32) -> () {
+    c.push_tagged(CMD_LINE_TO, 0u32, 0u32, x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.quad_to(mut c: CmdBuf, cx: f32, cy: f32, x: f32, y: f32) -> () {
+    c.push_tagged(CMD_QUAD_TO, 0u32, 0u32, cx, cy, x, y, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.arc(mut c: CmdBuf, x: f32, y: f32, r: f32, a0: f32, a1: f32, ccw: bool) -> () {
+    c.push_tagged(CMD_ARC, 0u32, 0u32, x, y, r, a0, a1, if ccw { 1.0 } else { 0.0 }, 0.0, 0.0)
+}
+
+pub fn CmdBuf.line_style(mut c: CmdBuf, cap: u32, join: u32) -> () {
+    c.push_tagged(CMD_LINE_STYLE, cap, join, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.dash(mut c: CmdBuf, on: f32, off: f32, phase: f32) -> () {
+    c.push_tagged(CMD_DASH, 0u32, 0u32, on, off, phase, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.font(mut c: CmdBuf, face: u32, size: f32) -> () {
+    c.push_tagged(CMD_FONT, face, 0u32, size, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.text_align(mut c: CmdBuf, align: u32) -> () {
+    c.push_tagged(CMD_TEXT_ALIGN, align, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.text_baseline(mut c: CmdBuf, baseline: u32) -> () {
+    c.push_tagged(CMD_TEXT_BASELINE, baseline, 0u32, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.text(mut c: CmdBuf, offset: u32, len: u32, x: f32, y: f32) -> () {
+    c.push_tagged(CMD_TEXT, offset, len, x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.translate(mut c: CmdBuf, x: f32, y: f32) -> () {
+    c.push_tagged(CMD_TRANSLATE, 0u32, 0u32, x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+}
+
+pub fn CmdBuf.scale(mut cmds: CmdBuf, x: f32, y: f32) -> () {
+    cmds.push_tagged(CMD_SCALE, 0u32, 0u32, x, y, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 }

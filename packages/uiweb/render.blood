@@ -213,10 +213,10 @@ priv fn vis_flags(
     .Some(q.flags)
 }
 
-/// Where a quad is clipped (`clip` in the original): no clip at all, an empty clip that hides
+/// Where a draw is clipped (`clip` in the original): no clip at all, an empty clip that hides
 /// everything, or a box with optional corner radii.
 @derive(Copy)
-priv enum ClipOp {
+pub enum ClipOp {
     none
     empty
     box { x: f32, y: f32, w: f32, h: f32, radii: Option<[f32; 4]> }
@@ -409,4 +409,11 @@ priv fn half_zero(v: f16) -> bool {
 
 priv fn approx_eq(a: f32, b: f32) -> bool {
     (a - b).abs() <= GEOM_EPS
+}
+
+/// Clip for indexed clip slot `slot` (`readClipSlot`).
+pub fn clip_from_clips(clips: [ui.engine.ClipRect], slot: u32) -> ClipOp {
+    if slot.to_u64() >= clips.len() { return ClipOp.empty }
+    let c = clips[slot.to_u64()]
+    clip_from(c.rect, clip_radii(c.radii))
 }

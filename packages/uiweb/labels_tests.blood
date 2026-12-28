@@ -1,0 +1,79 @@
+/// Oracle tests for the label pass in `labels.blood`, lifted from `window_render_test.js`
+/// (ui.web v0.0.25): baseline snapping, alignment, the run-box clip union, and the presentation
+/// y-scale.
+namespace uiweb
+
+priv fn run_inst(x: f32, y: f32, w: f32, h: f32, align: u8, size_milli: u16) -> ui.engine.TextRun {
+    ui.engine.TextRun {
+        rect: std.simd.f32x4.from_array([x, y, w, h])
+        clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        byte_off: 0u32
+        byte_len: 5u32
+        size_milli: size_milli
+        face: 0u8
+        align: align
+        rgba: [255u8, 255u8, 255u8, 255u8]
+        shift: std.simd.f32x2.from_array([0.0, 0.0])
+        loose: 0.0
+        fade_y: 0.0
+    }
+}
+
+priv fn label_cmds(r: ui.engine.TextRun) -> CmdBuf {
+    let clips = Vec.new<ui.engine.ClipRect>()
+    label_cmds_with(r, clips)
+}
+
+priv fn label_cmds_with(r: ui.engine.TextRun, clips: Vec<ui.engine.ClipRect>) -> CmdBuf {
+    let cmd = CmdBuf.new()
+    let runs = Vec.with_capacity<ui.engine.TextRun>(1u64)
+    runs.push(r)
+    paint_labels(mut cmd, runs.view_of(), clips.view_of(), 5u64, 200.0, 200.0, 1.0, true)
+    cmd
+}
+
+test "a left-aligned run snaps its baseline and clips to its own box" {
+    let c = label_cmds(run_inst(10.0, 20.0, 100.0, 16.0, 0u8, 192u16))
+    // No inline clip, so the run box itself is the clip.
+    let clip = find_tag(c, CMD_CLIP_RECT).to_u64()
+    assert c.bits(clip, 0u64) == f_bits(10.0)
+    assert c.bits(clip, 1u64) == f_bits(20.0)
+    // 192 milli-points is 12 pt.
+    let font = find_tag(c, CMD_FONT).to_u64()
+    assert c.color(font, 0u64) == 0u32
+    assert c.bits(font, 0u64) == f_bits(12.0)
+    assert c.color(find_tag(c, CMD_TEXT_ALIGN).to_u64(), 0u64) == 0u32
+    let t = find_tag(c, CMD_TEXT).to_u64()
+    assert c.color(t, 0u64) == 0u32
+    assert c.color(t, 1u64) == 5u32
+    assert c.bits(t, 0u64) == f_bits(10.0)
+    assert c.bits(t, 1u64) == f_bits(28.0)
+    assert find_tag(c, CMD_TEXT_BASELINE) >= 0i64
+}
+
+test "center alignment shifts the text origin by half the run box" {
+    let c = label_cmds(run_inst(10.0, 20.0, 100.0, 16.0, 1u8, 192u16))
+    assert c.color(find_tag(c, CMD_TEXT_ALIGN).to_u64(), 0u64) == 1u32
+    let t = find_tag(c, CMD_TEXT).to_u64()
+    assert c.bits(t, 0u64) == f_bits(60.0)
+}
+
+test "a banded run scales its size and paints through a translated layer" {
+    let r = run_inst(10.0, 40.0, 100.0, 20.0, 64u8 + 8u8, 192u16)
+    // Banded metadata lives in the clip lanes: clip slot 0, band 0, x-scale 2, y-scale 1.
+    r.clip = std.simd.f32x4.from_array([0.0, 0.0, 2.0, 1.0])
+    let clips = Vec.with_capacity<ui.engine.ClipRect>(1u64)
+    clips.push(ui.engine.ClipRect {
+        rect: std.simd.f32x4.from_array([0.0, 0.0, 200.0, 200.0])
+        radii: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+    })
+    let c = label_cmds_with(r, clips)
+    let font = find_tag(c, CMD_FONT).to_u64()
+    assert c.bits(font, 0u64) == f_bits(24.0)
+    let tr = find_tag(c, CMD_TRANSLATE).to_u64()
+    assert c.bits(tr, 1u64) == f_bits(50.0)
+    let sc = find_tag(c, CMD_SCALE)
+    assert sc >= 0i64
+    let t = find_tag(c, CMD_TEXT).to_u64()
+    assert c.bits(t, 1u64) == f_bits(0.0)
+}

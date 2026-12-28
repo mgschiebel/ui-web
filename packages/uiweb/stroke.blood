@@ -1,0 +1,448 @@
+/// Canvas 2D stroke painting: line/bezier/arc traversal, trim windows, caps and dashes, emitted as
+/// `CmdBuf` records.
+///
+/// Ported from `pkg/ui/web/js/render.js` (ui.web v0.0.25), functions `scanStrokes`, `readStrokeCaps`,
+/// `createStrokePainter` and `drawStrokes2d`. The approximations the JS original documents for the
+/// Canvas2D fallback (no per-pixel tail feather, clamped trim window, dash by geometric length)
+/// carry over unchanged.
+namespace uiweb
+
+priv const TAU: f32 = 6.2831855
+priv const HALF_PI: f32 = 1.5707964
+
+/// Paints the base then the overlay stroke layer into `cmds`.
+pub fn paint_strokes(
+    mut cmds: CmdBuf,
+    strokes: [ui.engine.StrokeInst],
+    clips: [ui.engine.ClipRect],
+    width: f32,
+    height: f32,
+    scale: f32,
+    clear: bool,
+) -> () {
+    cmds.transform(scale)
+    if clear { cmds.clear(0.0, 0.0, width, height) }
+    let order = scan_strokes(strokes, clips.len())
+    let k = 0u64
+    while k < order.len() {
+        paint_stroke(mut cmds, strokes[order[k].to_u64()], clips)
+        k += 1u64
+    }
+}
+
+/// Band-ordered indices of the visible strokes: base layer in ascending band order, then overlay.
+priv fn scan_strokes(strokes: [ui.engine.StrokeInst], clip_count: u64) -> Vec<u32> {
+    let count = strokes.len()
+    let base_counts = [0u64; 256]
+    let ov_counts = [0u64; 256]
+    let bands = Vec.with_capacity<u16>(count)
+    let base = 0u64
+    let overlay = 0u64
+    let i = 0u64
+    while i < count {
+        match stroke_caps(strokes[i], clip_count) {
+            .Some(caps) => {
+                let band = (caps & ui.engine.QUAD_OVERLAY_BAND_MASK) >> ui.engine.QUAD_OVERLAY_BAND_SHIFT
+                bands.push(band.to_u16())
+                if caps & ui.engine.QUAD_OVERLAY != 0u32 {
+                    ov_counts[band.to_u64()] += 1u64
+                    overlay += 1u64
+                } else {
+                    base_counts[band.to_u64()] += 1u64
+                    base += 1u64
+                }
+            }
+            .None => bands.push(65535u16)
+        }
+        i += 1u64
+    }
+    let base_first = [0u64; 256]
+    let ov_first = [0u64; 256]
+    let acc = 0u64
+    let b = 0u64
+    while b < 256u64 {
+        base_first[b] = acc
+        acc += base_counts[b]
+        b += 1u64
+    }
+    let ov_acc = base
+    b = 0u64
+    while b < 256u64 {
+        ov_first[b] = ov_acc
+        ov_acc += ov_counts[b]
+        b += 1u64
+    }
+    let order = Vec.filled<u32>(base + overlay, 0u32)
+    let base_cur = base_first
+    let ov_cur = ov_first
+    i = 0u64
+    while i < count {
+        let band = bands[i]
+        if band != 65535u16 {
+            let caps = std.simd.u32x4.to_array(strokes[i].meta)[2u64]
+            if caps & ui.engine.QUAD_OVERLAY != 0u32 {
+                order[ov_cur[band.to_u64()]] = i.to_u32()
+                ov_cur[band.to_u64()] += 1u64
+            } else {
+                order[base_cur[band.to_u64()]] = i.to_u32()
+                base_cur[band.to_u64()] += 1u64
+            }
+        }
+        i += 1u64
+    }
+    order
+}
+
+/// Cap bits of `s`, or `.None` when its clip index is past the frame's clip table (`readStrokeCaps`).
+priv fn stroke_caps(s: ui.engine.StrokeInst, clip_count: u64) -> Option<u32> {
+    let meta = std.simd.u32x4.to_array(s.meta)
+    let clip_ix = meta[0u64]
+    if clip_ix != ui.engine.NO_CLIP && clip_ix.to_u64() >= clip_count { return .None }
+    .Some(meta[2u64])
+}
+
+priv fn paint_stroke(mut cmds: CmdBuf, s: ui.engine.StrokeInst, clips: [ui.engine.ClipRect]) -> () {
+    let meta = std.simd.u32x4.to_array(s.meta)
+    let clip_ix = meta[0u64]
+    let kind = meta[3u64]
+    if kind != ui.engine.STROKE_LINE && kind != ui.engine.STROKE_BEZIER && kind != ui.engine.STROKE_ARC {
+        return
+    }
+    let ctrl = std.simd.f32x4.to_array(s.ctrl)
+    let ew = std.simd.f32x4.to_array(s.end_w)
+    let x0 = ctrl[0]
+    let y0 = ctrl[1]
+    let cx = ctrl[2]
+    let cy = ctrl[3]
+    let x1 = ew[0]
+    let y1 = ew[1]
+    let hw = ew[2]
+    let len_pt = ew[3]
+    if !x0.is_finite() || !y0.is_finite() || !cx.is_finite() || !cy.is_finite() {
+        return
+    }
+    if !hw.is_finite() || !(hw > 0.0) { return }
+    let is_arc = kind == ui.engine.STROKE_ARC
+    let sweep = if is_arc { cy - cx } else { 0.0 }
+    if is_arc {
+        if !x1.is_finite() || x1 < 0.0 || !sweep.is_finite() || sweep == 0.0 { return }
+    } else if !x1.is_finite() || !y1.is_finite() {
+        return
+    }
+    let arc = std.simd.f16x4.to_array(s.arc)
+    let s0 = arc[0].to_f32()
+    let s1 = arc[1].to_f32()
+    let period = arc[3].to_f32()
+    if !s0.is_finite() || !s1.is_finite() || !(s1 > s0) { return }
+    let lo = if s0 > 0.0 { s0 } else { 0.0 }
+    let hi = if s1 < 1.0 { s1 } else { 1.0 }
+    if !(hi > lo) { return }
+    let rgba = premul_rgba(std.simd.f16x4.to_array(s.ink))
+    if rgba == 0u32 { return }
+    let duty_q8 = meta[1u64]
+    let caps = meta[2u64]
+    let round_cap = caps & ui.CAP_ROUND != 0u32
+    let dashed = caps & ui.CAP_DASH != 0u32 && period.is_finite() && period > 0.01
+    let duty = if dashed {
+        let q = if duty_q8 > 255u32 { 255u32 } else { duty_q8 }
+        q.to_f32() / 255.0
+    } else {
+        1.0
+    }
+    let use_len = if len_pt.is_finite() { len_pt } else { 0.0 }
+    let active_dash = dashed && use_len != 0.0 && duty < 1.0
+
+    // Resolve geometry and drop empty strokes before anything is emitted.
+    let disc = false
+    let disc_x = 0.0
+    let disc_y = 0.0
+    let sector = false
+    let sector_a0 = 0.0
+    let sector_a1 = 0.0
+    let sector_ccw = false
+    let arc_start = 0.0
+    let arc_end = 0.0
+    let full_circle = false
+    if is_arc {
+        arc_start = cx + sweep * lo
+        arc_end = cx + sweep * hi
+        full_circle = (arc_end - arc_start).abs() >= TAU - 1e-6
+        if full_circle {
+            arc_end = arc_start + (if sweep > 0.0 { TAU } else { -TAU })
+        }
+        if x1 == 0.0 {
+            let on_lo = !active_dash || dash_on(lo, use_len, period, duty)
+            let draw_in = !active_dash || (duty > 0.0 && on_lo)
+            let draw_out = round_cap && !full_circle && on_lo
+            if draw_in && (full_circle || draw_out) {
+                disc = true
+                disc_x = x0
+                disc_y = y0
+            } else if draw_in {
+                sector = true
+                sector_a0 = arc_start
+                sector_a1 = arc_end
+                sector_ccw = sweep < 0.0
+            } else if draw_out {
+                sector = true
+                sector_a0 = arc_end
+                sector_a1 = arc_start
+                sector_ccw = sweep < 0.0
+            } else {
+                return
+            }
+        }
+    } else {
+        let zero_len = if kind == ui.engine.STROKE_LINE {
+            x0 == x1 && y0 == y1
+        } else {
+            x0 == cx && y0 == cy && cx == x1 && cy == y1
+        }
+        if zero_len {
+            // `stroke_fs` leaves bezier_t at 0.5, covering a disc of radius hw when 0.5 is in the
+            // trim window (even for butt caps); round caps outside it fall back to t = lo.
+            let has_mid = lo <= 0.5 && 0.5 <= hi
+            if !round_cap && !has_mid { return }
+            let probe = if has_mid { 0.5 } else { lo }
+            if active_dash && !dash_on(probe, use_len, period, duty) { return }
+            disc = true
+            disc_x = x0
+            disc_y = y0
+        }
+    }
+
+    // Trimmed bezier geometry, resolved once so the body and caps agree.
+    let bez = trim_bezier(x0, y0, cx, cy, x1, y1, lo, hi)
+    if kind == ui.engine.STROKE_BEZIER && !disc {
+        if bez[0u64] == bez[2u64] && bez[1u64] == bez[3u64] && bez[2u64] == bez[4u64] && bez[3u64] == bez[5u64] {
+            if !round_cap || (active_dash && !dash_on(lo, use_len, period, duty)) { return }
+            disc = true
+            disc_x = bez[0u64]
+            disc_y = bez[1u64]
+        }
+    }
+
+    let draw_body = !disc && !sector && (!active_dash || duty > 0.0)
+    let want_caps = !disc && !sector && active_dash && round_cap && !(is_arc && full_circle)
+    let cap0 = want_caps && dash_on(lo, use_len, period, duty)
+    let cap1 = want_caps && dash_on(hi, use_len, period, duty)
+    if !disc && !sector && !draw_body && !cap0 && !cap1 { return }
+
+    cmds.save()
+    cmds.reset_paint()
+    if clip_ix != ui.engine.NO_CLIP {
+        match clip_from_clips(clips, clip_ix) {
+            ClipOp.none => ()
+            ClipOp.empty => cmds.clip_rect(-1.0, -1.0, 0.0, 0.0)
+            ClipOp.box { x, y, w, h, radii } => match radii {
+                .Some(r) => cmds.clip_round_rect(x, y, w, h, r[0u64], r[1u64], r[2u64], r[3u64])
+                .None => cmds.clip_rect(x, y, w, h)
+            }
+        }
+    }
+    if disc {
+        cmds.fill_style(rgba)
+        cmds.begin_path()
+        cmds.arc(disc_x, disc_y, hw, 0.0, TAU, false)
+        cmds.fill()
+        cmds.restore()
+        return
+    }
+    if sector {
+        cmds.fill_style(rgba)
+        cmds.begin_path()
+        cmds.move_to(x0, y0)
+        cmds.arc(x0, y0, hw, sector_a0, sector_a1, sector_ccw)
+        cmds.fill()
+        cmds.restore()
+        return
+    }
+    if draw_body {
+        if active_dash {
+            let off = if use_len > 0.0 {
+                (lo * use_len) - period * ((lo * use_len) / period).trunc()
+            } else {
+                ((lo * -use_len) + period * duty) - period * (((lo * -use_len) + period * duty) / period).trunc()
+            }
+            cmds.dash(period * duty, period * (1.0 - duty), off)
+        } else {
+            // `lineCap` from the caps, `lineJoin` always round.
+            cmds.line_style(if round_cap { 1u32 } else { 0u32 }, 0u32)
+        }
+        cmds.begin_path()
+        if kind == ui.engine.STROKE_LINE {
+            cmds.move_to(x0 + (x1 - x0) * lo, y0 + (y1 - y0) * lo)
+            cmds.line_to(x0 + (x1 - x0) * hi, y0 + (y1 - y0) * hi)
+        } else if kind == ui.engine.STROKE_BEZIER {
+            cmds.move_to(bez[0u64], bez[1u64])
+            cmds.quad_to(bez[2u64], bez[3u64], bez[4u64], bez[5u64])
+        } else {
+            cmds.arc(x0, y0, x1, arc_start, arc_end, sweep < 0.0)
+        }
+        cmds.stroke(rgba, hw * 2.0)
+    }
+    if cap0 || cap1 {
+        cmds.fill_style(rgba)
+        if kind == ui.engine.STROKE_LINE {
+            let dx = x1 - x0
+            let dy = y1 - y0
+            if cap0 {
+                round_cap_at(mut cmds, x0 + dx * lo, y0 + dy * lo, hw, std.f32.atan2(-dy, -dx))
+            }
+            if cap1 {
+                round_cap_at(mut cmds, x0 + dx * hi, y0 + dy * hi, hw, std.f32.atan2(dy, dx))
+            }
+        } else if kind == ui.engine.STROKE_BEZIER {
+            let sx0 = bez[0u64]
+            let sy0 = bez[1u64]
+            let scx = bez[2u64]
+            let scy = bez[3u64]
+            let sx1 = bez[4u64]
+            let sy1 = bez[5u64]
+            if cap0 {
+                let (tx, ty) = bezier_end_tangent(scx - sx0, scy - sy0, sx1 - sx0, sy1 - sy0)
+                round_cap_at(mut cmds, sx0, sy0, hw, std.f32.atan2(-ty, -tx))
+            }
+            if cap1 {
+                let (tx, ty) = bezier_end_tangent(sx1 - scx, sy1 - scy, sx1 - sx0, sy1 - sy0)
+                round_cap_at(mut cmds, sx1, sy1, hw, std.f32.atan2(ty, tx))
+            }
+        } else {
+            let dir = if sweep > 0.0 { 1.0 } else { -1.0 }
+            if cap0 {
+                round_cap_at(mut cmds, x0 + x1 * std.f32.cos(arc_start), y0 + x1 * std.f32.sin(arc_start), hw, arc_start - dir * HALF_PI)
+            }
+            if cap1 {
+                round_cap_at(mut cmds, x0 + x1 * std.f32.cos(arc_end), y0 + x1 * std.f32.sin(arc_end), hw, arc_end + dir * HALF_PI)
+            }
+        }
+    }
+    cmds.restore()
+}
+
+/// Whether arc-length fraction `s` falls in an on interval of the dash pattern (`dashOn`).
+priv fn dash_on(s: f32, use_len: f32, period: f32, duty: f32) -> bool {
+    let raw = s * use_len / period
+    raw.is_finite() && (raw - raw.floor()) <= duty
+}
+
+/// Outward semicircle at `(x, y)` filling the round cap (`fillRoundCap`).
+priv fn round_cap_at(mut cmds: CmdBuf, x: f32, y: f32, r: f32, out_angle: f32) -> () {
+    cmds.begin_path()
+    cmds.arc(x, y, r, out_angle - HALF_PI, out_angle + HALF_PI, false)
+    cmds.fill()
+}
+
+/// Integral of the quadratic Bézier speed between 0 and `x` (`bezierSpeedInt`).
+priv fn bezier_speed_int(x: f32, d2: f32, eps: f32) -> f32 {
+    let r = (x * x + d2).sqrt()
+    let lt = 0.0
+    if d2 > eps {
+        let ratio = ((x.abs() + r) / d2.sqrt()).max(1.0)
+        lt = d2 * std.f32.signum(x) * std.f32.ln(ratio)
+    }
+    0.5 * (x * r + lt)
+}
+
+/// Arc length of the quadratic Bézier `p0 -> ctrl(b-a) -> p2` from `t = 0` to `t` (`bezierArcLen`).
+priv fn bezier_arc_len(ax: f32, ay: f32, bx: f32, by: f32, t: f32) -> f32 {
+    let c2 = ax * ax + ay * ay
+    let a2 = bx * bx + by * by
+    if a2 <= 1e-4 * c2 {
+        return t * std.f32.hypot(ax + 0.5 * t * bx, ay + 0.5 * t * by)
+    }
+    let sa = a2.sqrt()
+    let u0 = (ax * bx + ay * by) / sa
+    let u1 = u0 + sa * t
+    let d2 = (c2 - u0 * u0).max(0.0)
+    let eps = 1e-10 * c2.max(a2)
+    ((bezier_speed_int(u1, d2, eps) - bezier_speed_int(u0, d2, eps)) / sa).max(0.0)
+}
+
+/// Bezier parameter whose arc length is `s_norm` of `total` (`bezierTForS`).
+priv fn bezier_t_for_s(ax: f32, ay: f32, bx: f32, by: f32, total: f32, s_norm: f32) -> f32 {
+    if s_norm <= 0.0 || s_norm >= 1.0 || total <= 1e-6 { return s_norm }
+    let goal = s_norm * total
+    let lo = 0.0
+    let hi = 1.0
+    let t = s_norm
+    let i = 0u64
+    while i < 6u64 {
+        let err = bezier_arc_len(ax, ay, bx, by, t) - goal
+        if err.abs() <= 1e-5 * total { return t }
+        if err < 0.0 { lo = t } else { hi = t }
+        let spd = std.f32.hypot(ax + t * bx, ay + t * by)
+        let mid = 0.5 * (lo + hi)
+        let cand = if spd > 1e-5 { t - err / spd } else { mid }
+        t = if cand > lo && cand < hi { cand } else { mid }
+        i += 1u64
+    }
+    t
+}
+
+/// Sub-curve of the quadratic Bézier over `[t0, t1]` (`subdivideQuadBezier`).
+priv fn subdivide_quad(
+    x0: f32,
+    y0: f32,
+    cx: f32,
+    cy: f32,
+    x1: f32,
+    y1: f32,
+    t0: f32,
+    t1: f32,
+) -> [f32; 6] {
+    let ax = lerp(x0, cx, t0)
+    let ay = lerp(y0, cy, t0)
+    let bx = lerp(cx, x1, t0)
+    let by = lerp(cy, y1, t0)
+    let px = lerp(ax, bx, t0)
+    let py = lerp(ay, by, t0)
+    let t = if t0 >= 1.0 { 0.0 } else { (t1 - t0) / (1.0 - t0) }
+    let c1x = lerp(px, bx, t)
+    let c1y = lerp(py, by, t)
+    let r2x = lerp(bx, x1, t)
+    let r2y = lerp(by, y1, t)
+    [px, py, c1x, c1y, lerp(c1x, r2x, t), lerp(c1y, r2y, t)]
+}
+
+/// Trim the quadratic Bézier to the arc-length window `[lo, hi]` (`trimBezier2d`).
+priv fn trim_bezier(
+    x0: f32,
+    y0: f32,
+    cx: f32,
+    cy: f32,
+    x1: f32,
+    y1: f32,
+    lo: f32,
+    hi: f32,
+) -> [f32; 6] {
+    if lo == 0.0 && hi == 1.0 { return [x0, y0, cx, cy, x1, y1] }
+    let ax = cx - x0
+    let ay = cy - y0
+    let bx = x0 - 2.0 * cx + x1
+    let by = y0 - 2.0 * cy + y1
+    let curved = false
+    let total = 0.0
+    if bx * bx + by * by > 1e-4 * (ax * ax + ay * ay) {
+        total = bezier_arc_len(ax, ay, bx, by, 1.0)
+        curved = total.is_finite() && total > 1e-6
+    }
+    let t0 = if curved { bezier_t_for_s(ax, ay, bx, by, total, lo) } else { lo }
+    let t1 = if curved {
+        bezier_t_for_s(ax, ay, bx, by, total, hi).max(t0)
+    } else {
+        hi
+    }
+    subdivide_quad(x0, y0, cx, cy, x1, y1, t0, t1)
+}
+
+/// Tangent at a Bézier endpoint, falling back to the chord on a degenerate handle
+/// (`bezierEndTangent`).
+priv fn bezier_end_tangent(tx: f32, ty: f32, dx: f32, dy: f32) -> (f32, f32) {
+    let t2 = tx * tx + ty * ty
+    if t2 < 1e-8 && dx * dx + dy * dy > t2 { (dx, dy) } else { (tx, ty) }
+}
+
+priv fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}

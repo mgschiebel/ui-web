@@ -1,0 +1,203 @@
+/// Canvas 2D text runs: the label pass and per-run paint (`paintRun`, `labels`, `scanRuns`).
+///
+/// Ported from `pkg/ui/web/js/render.js` (ui.web v0.0.25). The bootstrap executor owns the face
+/// table (weight/family strings) because that is data, not a decision; everything else — clipping,
+/// alignment, baseline snapping, band order, the presentation y-scale — is decided here.
+namespace uiweb
+
+/// `RUN_BANDED | RUN_CLIP_INDEX`: the run carries band, scale and clip-index metadata.
+priv const RUN_BANDED_CLIPPED: u8 = 72u8
+/// Bit 7 of `TextRun.align`: the run paints in the overlay layer.
+priv const RUN_OVERLAY: u8 = 128u8
+
+/// Paints the base then the overlay run layer into `cmds`.
+///
+/// `text_bytes` is the length of the frame's text plane; runs whose byte range falls outside it are
+/// skipped (the JS original throws on the first such run).
+pub fn paint_labels(
+    mut cmds: CmdBuf,
+    runs: [ui.engine.TextRun],
+    clips: [ui.engine.ClipRect],
+    text_bytes: u64,
+    width: f32,
+    height: f32,
+    scale: f32,
+    clear: bool,
+) -> () {
+    cmds.transform(scale)
+    if clear { cmds.clear(0.0, 0.0, width, height) }
+    cmds.text_baseline(0u32)
+    // Base layer then overlay layer, each in stable ascending band order.
+    let want_overlay = false
+    while true {
+        let order = scan_runs(runs, want_overlay)
+        let k = 0u64
+        while k < order.len() {
+            paint_run(mut cmds, runs[order[k].to_u64()], clips, text_bytes, scale)
+            k += 1u64
+        }
+        if want_overlay { return }
+        want_overlay = true
+    }
+}
+
+/// Indices of the paints for `want_overlay`'s layer, in ascending band order (`scanRuns`).
+priv fn scan_runs(runs: [ui.engine.TextRun], want_overlay: bool) -> Vec<u32> {
+    let bands = Vec.with_capacity<u16>(runs.len())
+    let counts = [0u64; 256]
+    let total = 0u64
+    let i = 0u64
+    while i < runs.len() {
+        let r = runs[i]
+        i += 1u64
+        if run_overlay(r) != want_overlay || !has_run_box(r) {
+            bands.push(65535u16)
+            continue
+        }
+        let b = run_band(r).to_u64()
+        bands.push(b.to_u16())
+        counts[b] += 1u64
+        total += 1u64
+    }
+    let first = [0u64; 256]
+    let acc = 0u64
+    let b = 0u64
+    while b < 256u64 {
+        first[b] = acc
+        acc += counts[b]
+        b += 1u64
+    }
+    let order = Vec.filled<u32>(total, 0u32)
+    let cur = first
+    i = 0u64
+    while i < runs.len() {
+        let band = bands[i]
+        if band != 65535u16 {
+            order[cur[band.to_u64()]] = i.to_u32()
+            cur[band.to_u64()] += 1u64
+        }
+        i += 1u64
+    }
+    order
+}
+
+priv fn paint_run(
+    mut cmds: CmdBuf,
+    r: ui.engine.TextRun,
+    clips: [ui.engine.ClipRect],
+    text_bytes: u64,
+    scale: f32,
+) -> () {
+    if !has_run_box(r) { return }
+    if r.size_milli == 0u16 { return }
+    let start = r.byte_off.to_u64()
+    let length = r.byte_len.to_u64()
+    if start + length > text_bytes { return }
+    let rect = std.simd.f32x4.to_array(r.rect)
+    let shift = std.simd.f32x2.to_array(r.shift)
+    let x = rect[0u64] + shift[0u64]
+    let y = rect[1u64] + shift[1u64]
+    let w = rect[2]
+    let h = rect[3]
+    let lane = std.simd.f32x4.to_array(r.clip)
+    let banded = r.align & RUN_BANDED_CLIPPED == RUN_BANDED_CLIPPED
+    let bounds = bounds_of(r, clips, lane)
+    let run_scale = if banded { positive_or(lane[2], 1.0) } else { 1.0 }
+    let run_scale_y = if banded {
+        positive_or(lane[3], run_scale)
+    } else {
+        run_scale
+    }
+    let size = (r.size_milli.to_f32() / 16.0) * run_scale
+    let scale_y = run_scale_y / run_scale
+    let align = (r.align & 3u8).to_u32()
+    let rgba = pack_rgba(
+        r.rgba[0u64].to_u32()
+        r.rgba[1u64].to_u32()
+        r.rgba[2u64].to_u32()
+        r.rgba[3u64].to_u32()
+    )
+    cmds.save()
+    cmds.reset_paint()
+    match bounds {
+        ClipOp.empty => {
+            cmds.restore()
+            return
+        }
+        ClipOp.none => cmds.clip_rect(x, y, w, h)
+        ClipOp.box { x: bx, y: by, w: bw, h: bh, radii } => {
+            match radii {
+                .Some(rad) => cmds.clip_round_rect(bx, by, bw, bh, rad[0u64], rad[1u64], rad[2u64], rad[3u64])
+                .None => cmds.clip_rect(bx, by, bw, bh)
+            }
+            // Intersect with the shifted run box instead of squeezing the text with fillText's
+            // maxWidth, which matches the GPU path's clipping.
+            if bx < x || by < y || end_exceeds(bx, bw, x, w) || end_exceeds(by, bh, y, h) {
+                cmds.clip_rect(x, y, w, h)
+            }
+        }
+    }
+    cmds.font(r.face.to_u32(), size)
+    cmds.text_align(align)
+    cmds.fill_style(rgba)
+    let tx = x + align.to_f32() * w / 2.0
+    let cy = ((y + h / 2.0) * scale).round() / scale
+    if scale_y != 1.0 {
+        cmds.translate(0.0, cy)
+        cmds.scale(1.0, scale_y)
+        cmds.text(r.byte_off, r.byte_len, tx, 0.0)
+    } else {
+        cmds.text(r.byte_off, r.byte_len, tx, cy)
+    }
+    cmds.restore()
+}
+
+/// Clip bounds for `r`: its indexed clip slot when `RUN_CLIP_INDEX` is set, else its inline clip.
+priv fn bounds_of(r: ui.engine.TextRun, clips: [ui.engine.ClipRect], lane: [f32; 4]) -> ClipOp {
+    if r.align & 64u8 == 0u8 { return clip_from(r.clip, .None) }
+    let slot = lane[0u64].to_bits() & 0xffffffffu32
+    let banded = r.align & RUN_BANDED_CLIPPED == RUN_BANDED_CLIPPED
+    // A banded run with no clip index clips nothing here; the run box still bounds it.
+    if banded && slot == ui.engine.NO_CLIP { return ClipOp.none }
+    clip_from_clips(clips, slot)
+}
+
+/// Band of `r`; banded runs carry it in the low byte of the clip rect's second lane.
+priv fn run_band(r: ui.engine.TextRun) -> u32 {
+    if r.align & RUN_BANDED_CLIPPED != RUN_BANDED_CLIPPED { return 0u32 }
+    std.simd.f32x4.to_array(r.clip)[1u64].to_bits() & 0xffu32
+}
+
+priv fn run_overlay(r: ui.engine.TextRun) -> bool {
+    r.align & RUN_OVERLAY != 0u8
+}
+
+priv fn has_run_box(r: ui.engine.TextRun) -> bool {
+    let rect = std.simd.f32x4.to_array(r.rect)
+    rect[0u64].is_finite() && rect[1u64].is_finite() && rect[2u64].is_finite() && rect[3u64].is_finite()
+        && rect[2u64] > 0.0 && rect[3u64] > 0.0
+}
+
+/// `v` when it is finite and positive, else `fallback` (`ui_run_scale` normalization).
+priv fn positive_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v } else { fallback }
+}
+
+/// True when `a + aw > b + bw` in exact arithmetic (`endExceeds`), using the Knuth TwoSum residual
+/// so cancellation never hides a parent clip that extends past the run box.
+priv fn end_exceeds(a: f32, aw: f32, b: f32, bw: f32) -> bool {
+    let ae = a + aw
+    let be = b + bw
+    if !ae.is_finite() || !be.is_finite() { return true }
+    if ae != be { return ae > be }
+    let a_err = sum_error(a, aw, ae)
+    let b_err = sum_error(b, bw, be)
+    if !a_err.is_finite() || !b_err.is_finite() { return true }
+    a_err > b_err
+}
+
+/// Rounding residual of `s = fl(a + b)` (Knuth TwoSum).
+priv fn sum_error(a: f32, b: f32, s: f32) -> f32 {
+    let v = s - a
+    (a - (s - v)) + (b - v)
+}

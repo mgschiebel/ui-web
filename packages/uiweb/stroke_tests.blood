@@ -1,0 +1,118 @@
+/// Oracle tests for the stroke path in `stroke.blood`, lifted from `window_render_test.js`
+/// (ui.web v0.0.25): line trim window, caps, full and trimmed beziers, arc sweeps, and the disc
+/// fallback.
+namespace uiweb
+
+priv fn faucet(x: f32, y: f32) -> simd<f32, 4> {
+    std.simd.f32x4.from_array([x, y, 0.0, 0.0])
+}
+
+priv fn fhalf(a: f32, b: f32, c: f32, d: f32) -> simd<f16, 4> {
+    std.simd.f16x4.from_array([a.to_f16(), b.to_f16(), c.to_f16(), d.to_f16()])
+}
+
+priv fn stroke_inst(
+    x0: f32, y0: f32, cx: f32, cy: f32, x1: f32, y1: f32, hw: f32,
+    arc: simd<f16, 4>, caps: u32, kind: u32,
+) -> ui.engine.StrokeInst {
+    ui.engine.StrokeInst {
+        ctrl: std.simd.f32x4.from_array([x0, y0, cx, cy])
+        end_w: std.simd.f32x4.from_array([x1, y1, hw, 0.0])
+        arc: arc
+        ink: fhalf(1.0, 0.0, 0.0, 1.0)
+        meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 255u32, caps, kind])
+    }
+}
+
+priv fn stroke_frame(s: ui.engine.StrokeInst) -> CmdBuf {
+    let cmd = CmdBuf.new()
+    let strokes = Vec.with_capacity<ui.engine.StrokeInst>(1u64)
+    strokes.push(s)
+    let clips = Vec.new<ui.engine.ClipRect>()
+    paint_strokes(mut cmd, strokes.view_of(), clips.view_of(), 200.0, 100.0, 1.0, true)
+    cmd
+}
+
+test "a trimmed line draws only its window with the requested caps" {
+    let c = stroke_frame(stroke_inst(10.0, 20.0, 0.0, 0.0, 110.0, 70.0, 3.0, fhalf(0.25, 0.75, 0.0, 1.0), 0u32, ui.engine.STROKE_LINE))
+    assert find_tag(c, CMD_MOVE_TO) >= 0i64
+    let m = find_tag(c, CMD_MOVE_TO).to_u64()
+    assert c.bits(m, 0u64) == f_bits(35.0)
+    assert c.bits(m, 1u64) == f_bits(32.5)
+    let l = find_tag(c, CMD_LINE_TO).to_u64()
+    assert c.bits(l, 0u64) == f_bits(85.0)
+    assert c.bits(l, 1u64) == f_bits(57.5)
+    let st = find_tag(c, CMD_STROKE).to_u64()
+    assert c.bits(st, 0u64) == f_bits(6.0)
+    assert c.color(st, 0u64) == pack_rgba(255u32, 0u32, 0u32, 255u32)
+    let style = find_tag(c, CMD_LINE_STYLE).to_u64()
+    assert c.color(style, 0u64) == 0u32
+    assert find_tag(c, CMD_DASH) < 0i64
+    // Round caps select the round line cap.
+    let round = stroke_frame(stroke_inst(10.0, 20.0, 0.0, 0.0, 110.0, 70.0, 3.0, fhalf(0.25, 0.75, 0.0, 1.0), ui.CAP_ROUND, ui.engine.STROKE_LINE))
+    let rs = find_tag(round, CMD_LINE_STYLE).to_u64()
+    assert round.color(rs, 0u64) == 1u32
+}
+
+test "a full bezier keeps its control point and a trimmed one shortens it" {
+    let full = stroke_frame(stroke_inst(10.0, 10.0, 50.0, 90.0, 90.0, 10.0, 2.0, fhalf(0.0, 1.0, 0.0, 1.0), 0u32, ui.engine.STROKE_BEZIER))
+    let q = find_tag(full, CMD_QUAD_TO).to_u64()
+    assert full.bits(q, 0u64) == f_bits(50.0)
+    assert full.bits(q, 1u64) == f_bits(90.0)
+    assert full.bits(q, 2u64) == f_bits(90.0)
+    assert full.bits(q, 3u64) == f_bits(10.0)
+    let m = find_tag(full, CMD_MOVE_TO).to_u64()
+    assert full.bits(m, 0u64) == f_bits(10.0)
+
+    let trimmed = stroke_frame(stroke_inst(10.0, 10.0, 50.0, 90.0, 90.0, 10.0, 2.0, fhalf(0.2, 0.8, 0.0, 1.0), 0u32, ui.engine.STROKE_BEZIER))
+    let tm = find_tag(trimmed, CMD_MOVE_TO).to_u64()
+    let tq = find_tag(trimmed, CMD_QUAD_TO).to_u64()
+    // The trim moves both ends inward in x, monotonically with the arc-length window.
+    assert trimmed.bits(tm, 0u64) > f_bits(10.0)
+    assert trimmed.bits(tm, 0u64) < f_bits(50.0)
+    assert trimmed.bits(tq, 2u64) < f_bits(90.0)
+    assert trimmed.bits(tq, 2u64) > f_bits(50.0)
+}
+
+test "arc sweeps pick their direction, clamp to one turn, and skip zero sweep" {
+    let pos = stroke_frame(stroke_inst(50.0, 50.0, -1.0, 1.0, 20.0, 0.0, 2.0, fhalf(0.25, 0.75, 0.0, 1.0), 0u32, ui.engine.STROKE_ARC))
+    let a = find_tag(pos, CMD_ARC).to_u64()
+    assert pos.bits(a, 0u64) == f_bits(50.0)
+    assert pos.bits(a, 2u64) == f_bits(20.0)
+    assert pos.bits(a, 3u64) == f_bits(-0.5)
+    assert pos.bits(a, 4u64) == f_bits(0.5)
+    assert pos.bits(a, 5u64) == f_bits(0.0)
+    let neg = stroke_frame(stroke_inst(50.0, 50.0, 1.0, -1.0, 20.0, 0.0, 2.0, fhalf(0.25, 0.75, 0.0, 1.0), 0u32, ui.engine.STROKE_ARC))
+    let n = find_tag(neg, CMD_ARC).to_u64()
+    assert neg.bits(n, 3u64) == f_bits(0.5)
+    assert neg.bits(n, 5u64) == f_bits(1.0)
+    // Zero sweep is dropped before anything is painted.
+    let zero = stroke_frame(stroke_inst(50.0, 50.0, 1.5, 1.5, 20.0, 0.0, 2.0, fhalf(0.0, 1.0, 0.0, 1.0), ui.CAP_ROUND, ui.engine.STROKE_ARC))
+    assert zero.len() == 2u64
+}
+
+test "a zero-radius arc covers a disc when the trim window holds the middle" {
+    let c = stroke_frame(stroke_inst(50.0, 50.0, 0.0, 6.2831855, 0.0, 0.0, 2.0, fhalf(0.0, 1.0, 0.0, 1.0), 0u32, ui.engine.STROKE_ARC))
+    assert find_tag(c, CMD_BEGIN_PATH) >= 0i64
+    let a = find_tag(c, CMD_ARC).to_u64()
+    assert c.bits(a, 2u64) == f_bits(2.0)
+    assert c.bits(a, 3u64) == f_bits(0.0)
+    assert find_tag(c, CMD_FILL) >= 0i64
+    assert find_tag(c, CMD_STROKE) < 0i64
+}
+
+test "a dashed stroke sets an on/off dash only when it has length" {
+    // No arc length: the dash pattern is inert and the body draws solid.
+    let solid = stroke_frame(stroke_inst(10.0, 20.0, 0.0, 0.0, 110.0, 70.0, 3.0, fhalf(0.25, 0.75, 0.0, 4.0), ui.CAP_DASH, ui.engine.STROKE_LINE))
+    assert find_tag(solid, CMD_DASH) < 0i64
+    // With a 200 pt path, half duty and a 4 pt period the body dashes and caps are filled apart.
+    let d = stroke_inst(10.0, 20.0, 0.0, 0.0, 110.0, 70.0, 3.0, fhalf(0.25, 0.75, 0.0, 4.0), ui.CAP_DASH, ui.engine.STROKE_LINE)
+    d.end_w = std.simd.f32x4.from_array([110.0, 70.0, 3.0, 200.0])
+    d.meta = std.simd.u32x4.from_array([ui.engine.NO_CLIP, 128u32, ui.CAP_DASH, ui.engine.STROKE_LINE])
+    let c = stroke_frame(d)
+    let dash = find_tag(c, CMD_DASH).to_u64()
+    // half duty of a 4 pt period: 2 pt on, 2 pt off.
+    assert c.bits(dash, 0u64) > f_bits(1.9) && c.bits(dash, 0u64) < f_bits(2.1)
+    assert c.bits(dash, 1u64) > f_bits(1.9) && c.bits(dash, 1u64) < f_bits(2.1)
+    assert find_tag(c, CMD_LINE_STYLE) < 0i64
+}
