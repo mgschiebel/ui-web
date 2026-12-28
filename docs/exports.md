@@ -38,3 +38,22 @@ Settled regardless of that choice (keep the copy-into-caller-buffer API for drop
 
 `read_cmds` maps to `CmdBuf.copy_into` and `read_surface_<plane>` to `ui.web.Surface.copy_*`; both
 are implemented and tested natively. `text_base` is only meaningful once a handle can be retained.
+
+## Option 1 does not fix it
+
+An app-side fixture has exactly the same limitation: it is still a wasm module with no mutable
+static, and the missing primitive is address acquisition, not generics. Probed in 0.0.25:
+
+- `buf<T>` is not nameable from a package (`unbound_name: buf`), so a `Box<T>` cannot be rebuilt
+  from an address; `std.Box`'s `slot` is private with no constructor.
+- `std.Box.view`/`view_of` return borrowed slices with no `ptr` accessor, so an allocation cannot
+  be turned back into an address to hand out.
+- `std.ffi.Ptr`/`MutPtr` need `T: std.Copy` for every read and write.
+
+So no module, package-side or app-side, can retain a `Host` (or any non-`Copy` value) between two
+export calls. What a fixture *can* prove today is the stateless half of the ABI: instantiate,
+step one frame from a message, write the header, copy every plane and the command buffer into
+caller memory, and resolve text ranges — everything except handle retention.
+
+The blocking ask for upstream Blood is one of: mutable module state, a non-`Copy` `Ptr.view`/
+`Ptr.read`, or a public address-of for a heap value.
