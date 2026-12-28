@@ -113,6 +113,18 @@ pub fn paint_quads(
 ) -> () {
     cmds.transform(scale)
     if clear { cmds.clear(0.0, 0.0, width, height) }
+    paint_quads_body(mut cmds, quads, clips, field, pointer, scale)
+}
+
+/// Quads into an already transformed and cleared pass.
+pub fn paint_quads_body(
+    mut cmds: CmdBuf,
+    quads: [ui.engine.QuadInst],
+    clips: [ui.engine.ClipRect],
+    field: Option<FocusTarget>,
+    pointer: Option<FocusTarget>,
+    scale: f32,
+) -> () {
     let part = scan_quads(quads, clips.len(), field, pointer)
     if part.base == 0u64 && part.overlay == 0u64 { return }
     let k = 0u64
@@ -416,4 +428,27 @@ pub fn clip_from_clips(clips: [ui.engine.ClipRect], slot: u32) -> ClipOp {
     if slot.to_u64() >= clips.len() { return ClipOp.empty }
     let c = clips[slot.to_u64()]
     clip_from(c.rect, clip_radii(c.radii))
+}
+
+/// One canvas pass for a whole frame: transform and clear, then quads, strokes and text runs in the
+/// order the Canvas2D path uses.
+pub fn paint_frame(
+    mut cmds: CmdBuf,
+    quads: [ui.engine.QuadInst],
+    strokes: [ui.engine.StrokeInst],
+    runs: [ui.engine.TextRun],
+    clips: [ui.engine.ClipRect],
+    field: Option<FocusTarget>,
+    pointer: Option<FocusTarget>,
+    text_bytes: u64,
+    width: f32,
+    height: f32,
+    scale: f32,
+    clear: bool,
+) -> () {
+    cmds.transform(scale)
+    if clear { cmds.clear(0.0, 0.0, width, height) }
+    paint_quads_body(mut cmds, quads, clips, field, pointer, scale)
+    paint_strokes_body(mut cmds, strokes, clips)
+    paint_labels_body(mut cmds, runs, clips, text_bytes, scale)
 }

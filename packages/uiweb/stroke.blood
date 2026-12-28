@@ -22,6 +22,15 @@ pub fn paint_strokes(
 ) -> () {
     cmds.transform(scale)
     if clear { cmds.clear(0.0, 0.0, width, height) }
+    paint_strokes_body(mut cmds, strokes, clips)
+}
+
+/// Strokes into an already transformed and cleared pass.
+pub fn paint_strokes_body(
+    mut cmds: CmdBuf,
+    strokes: [ui.engine.StrokeInst],
+    clips: [ui.engine.ClipRect],
+) -> () {
     let order = scan_strokes(strokes, clips.len())
     let k = 0u64
     while k < order.len() {

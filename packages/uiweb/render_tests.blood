@@ -317,3 +317,77 @@ test "a stepped frame renders its quads into the command list" {
     }
     assert opaque
 }
+
+test "a stepped frame paints quads, strokes and labels in one pass" {
+    let h = Host.open(RowApp { rows: 3u64 }, 400.0, 300.0, false)
+    let header = [0u32; 32]
+    assert h.step(1_000_000u64, ui.engine.EV_TICK, 0u32, 0i32, 0i32, mut header) == 1u32
+    let f = Frame.of(header)
+    let surface = h.surface()
+    let quads = Vec.filled<ui.engine.QuadInst>(f.count(Plane.quads).to_u64(), quad(0.0, 0.0, 0.0, 0.0, 0u32))
+    let clips = Vec.filled<ui.engine.ClipRect>(f.count(Plane.clips).to_u64(), ui.engine.ClipRect {
+        rect: rect4(0.0, 0.0, 0.0, 0.0)
+        radii: rect4(0.0, 0.0, 0.0, 0.0)
+    })
+    let controls = Vec.filled<ui.engine.A11yNode>(f.count(Plane.controls).to_u64(), dummy_node())
+    let strokes = Vec.filled<ui.engine.StrokeInst>(f.count(Plane.strokes).to_u64(), stroke_zero())
+    let runs = Vec.filled<ui.engine.TextRun>(f.count(Plane.runs).to_u64(), run_zero())
+    assert surface.copy_quads(mut quads) == f.count(Plane.quads)
+    assert surface.copy_clips(mut clips) == f.count(Plane.clips)
+    assert surface.copy_controls(mut controls) == f.count(Plane.controls)
+    assert surface.copy_strokes(mut strokes) == f.count(Plane.strokes)
+    assert surface.copy_runs(mut runs) == f.count(Plane.runs)
+    let (field, pointer) = suppression_targets(f.focus(), controls.view_of(), false)
+    let cmds = CmdBuf.new()
+    paint_frame(mut cmds, quads.view_of(), strokes.view_of(), runs.view_of(), clips.view_of(),
+        field, pointer, f.count(Plane.text).to_u64(), 400.0, 300.0, 1.0, true)
+    // One transform and one clear open the pass.
+    assert cmds.tag(0u64) == CMD_SET_TRANSFORM
+    assert cmds.tag(1u64) == CMD_CLEAR
+    // Every quad paints once inside the viewport.
+    let xs = painted_x(cmds)
+    assert xs.len() == quads.len()
+    let i = 0u64
+    while i < xs.len() {
+        assert xs[i] < f_bits(400.0)
+        i += 1u64
+    }
+    // The button label paints as text against valid text-plane bytes.
+    let texts = 0u64
+    i = 0u64
+    while i < cmds.len() {
+        if cmds.tag(i) == CMD_TEXT {
+            texts += 1u64
+            assert cmds.color(i, 0u64) + cmds.color(i, 1u64) <= f.count(Plane.text)
+        }
+        i += 1u64
+    }
+    assert texts > 0u64
+    assert find_tag(cmds, CMD_FONT) >= 0i64
+}
+
+priv fn stroke_zero() -> ui.engine.StrokeInst {
+    ui.engine.StrokeInst {
+        ctrl: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        end_w: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        arc: halves(0.0, 0.0, 0.0, 0.0)
+        ink: halves(0.0, 0.0, 0.0, 0.0)
+        meta: std.simd.u32x4.from_array([ui.engine.NO_CLIP, 0u32, 0u32, 0u32])
+    }
+}
+
+priv fn run_zero() -> ui.engine.TextRun {
+    ui.engine.TextRun {
+        rect: rect4(0.0, 0.0, 0.0, 0.0)
+        clip: rect4(0.0, 0.0, 0.0, 0.0)
+        byte_off: 0u32
+        byte_len: 0u32
+        size_milli: 0u16
+        face: 0u8
+        align: 0u8
+        rgba: [0u8, 0u8, 0u8, 0u8]
+        shift: std.simd.f32x2.from_array([0.0, 0.0])
+        loose: 0.0
+        fade_y: 0.0
+    }
+}
