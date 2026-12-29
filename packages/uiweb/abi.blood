@@ -47,6 +47,13 @@ pub const EDIT_UNDO: u32 = 6u32
 pub const EDIT_REDO: u32 = 7u32
 pub const EDIT_COMMIT: u32 = 8u32
 
+/// `EV_A11Y_ACTION`: a native accessibility action arrived. `mods` selects the action and the
+/// packed `(a, b)` words carry the low/high halves of the target `ui.Id` node id.
+pub const EV_A11Y_ACTION: u32 = 17u32
+pub const A11Y_ACT_PRESS: u32 = 1u32
+pub const A11Y_ACT_FOCUS: u32 = 2u32
+pub const A11Y_ACT_VOICE: u32 = 3u32
+
 /// Header word holding the wire version (`ABI_VERSION`).
 pub const HEADER_ABI_WORD: u64 = 0u64
 /// Header word holding the `FLAG_*` bits.

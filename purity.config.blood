@@ -8,6 +8,7 @@ Config {
         "fixtures/hello/bootstrap.js",
         "fixtures/hello/index.html",
         "fixtures/hello/smoke.mjs",
+        "fixtures/hello/a11y_smoke.mjs",
         "fixtures/hello/resize_smoke.mjs",
         "fixtures/hello/executor_smoke.mjs",
         "fixtures/hello/bridge_smoke.mjs",

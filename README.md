@@ -18,6 +18,7 @@ Status: pre-alpha scaffold, part of the pure-Blood Skaldsaga ecosystem. See the 
   - `render.blood` — quad painting (clips, suppression, bands, shadows) as commands
   - `stroke.blood` — line/bezier/arc strokes (trim windows, caps, dashes) as commands
   - `labels.blood` — text-run painting (clip union, alignment, banded y-scale) as commands
+  - `a11y.blood` — accessibility role table and DOM projection (controls + names planes → mirror)
 - `docs/abi-v2.md` — the wire contract in prose: 32-word header, 12 planes, record strides and code tables
 - `docs/host-boundary.md` — the Blood/bootstrap split and the Canvas2D draw-command decision
 - `docs/exports.md` — the wasm export surface, input/IME mapping, `std.hot` handles, smoke results

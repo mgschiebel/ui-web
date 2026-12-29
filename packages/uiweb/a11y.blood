@@ -1,0 +1,63 @@
+/// Semantic accessibility projection for the browser host.
+///
+/// The frame's `controls` + `names` planes (docs/abi-v2.md) already carry the toolkit's a11y tree;
+/// this module pins the wire role/flag values and the DOM role each one maps to. The generated
+/// bootstrap creates the mirror elements from this table, so no role decision lives in JavaScript.
+namespace uiweb
+
+/// `A11yNode.role` wire discriminants, matching `ui.engine.Role.raw`.
+pub const ROLE_GROUP: u8 = 0u8
+pub const ROLE_GRID: u8 = 1u8
+pub const ROLE_SCROLL_VIEW: u8 = 2u8
+pub const ROLE_LIST: u8 = 3u8
+pub const ROLE_LIST_ITEM: u8 = 4u8
+pub const ROLE_HEADING: u8 = 5u8
+pub const ROLE_LABEL: u8 = 6u8
+pub const ROLE_BUTTON: u8 = 7u8
+pub const ROLE_TEXT_FIELD: u8 = 8u8
+pub const ROLE_SWITCH: u8 = 9u8
+pub const ROLE_DIALOG: u8 = 10u8
+pub const ROLE_EMBED: u8 = 11u8
+pub const ROLE_RADIO_BUTTON: u8 = 12u8
+pub const ROLE_IMAGE: u8 = 13u8
+/// One past the highest known role; the bootstrap table is built over `0..ROLE_COUNT`.
+pub const ROLE_COUNT: u64 = 14u64
+
+/// `A11yNode.flags` bits, matching `ui.CHECKED`..`ui.READ_ONLY`. `CTRL_OVERLAY` is the separate
+/// host bit in `abi.blood`.
+pub const A11Y_CHECKED: u8 = 1u8
+pub const A11Y_EXPANDED: u8 = 2u8
+pub const A11Y_SELECTED: u8 = 4u8
+pub const A11Y_DISABLED: u8 = 8u8
+pub const A11Y_SELECTABLE: u8 = 16u8
+pub const A11Y_READ_ONLY: u8 = 32u8
+
+/// How one semantic role becomes a DOM element. `aria` empty means the element's implicit role.
+pub struct RoleSpec {
+    tag: str
+    aria: str
+}
+
+/// The DOM projection of a wire role. Unknown roles fall back to a plain group, the toolkit's
+/// container role, so a newer `ui` cannot make the mirror drop an element.
+pub fn role_spec(role: u8) -> RoleSpec {
+    match role {
+        ROLE_GRID => RoleSpec { tag: "div", aria: "grid" }
+        ROLE_SCROLL_VIEW => RoleSpec { tag: "div", aria: "region" }
+        ROLE_LIST => RoleSpec { tag: "div", aria: "list" }
+        ROLE_LIST_ITEM => RoleSpec { tag: "div", aria: "listitem" }
+        ROLE_HEADING => RoleSpec { tag: "div", aria: "heading" }
+        ROLE_LABEL => RoleSpec { tag: "div", aria: "text" }
+        ROLE_BUTTON => RoleSpec { tag: "div", aria: "button" }
+        // A real `<input>` gives screen readers and Playwright the field's value; the canvas
+        // remains the painter, so the bootstrap keeps the element transparent and its own keys
+        // are forwarded through the existing input path.
+        ROLE_TEXT_FIELD => RoleSpec { tag: "input", aria: "" }
+        ROLE_SWITCH => RoleSpec { tag: "div", aria: "switch" }
+        ROLE_DIALOG => RoleSpec { tag: "div", aria: "dialog" }
+        ROLE_EMBED => RoleSpec { tag: "div", aria: "group" }
+        ROLE_RADIO_BUTTON => RoleSpec { tag: "div", aria: "radio" }
+        ROLE_IMAGE => RoleSpec { tag: "div", aria: "img" }
+        _ => RoleSpec { tag: "div", aria: "group" }
+    }
+}

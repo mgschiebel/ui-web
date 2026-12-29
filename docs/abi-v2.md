@@ -111,7 +111,7 @@ at(deadlineNs), else idle. Quit wins over now, now over at.
 
 `A11Y_FLAG`: checked 1, expanded 2, selected 4, disabled 8, selectable 16, readOnly 32.
 `ROLE`: group 0, grid 1, scrollView 2, list 3, listItem 4, heading 5, label 6, button 7, textField 8,
-switch 9, dialog 10, embed 11.
+switch 9, dialog 10, embed 11, radioButton 12, image 13.
 
 ## Edit operation codes
 

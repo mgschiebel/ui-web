@@ -6,7 +6,7 @@ export const HEADER_BYTES = 128
 export const CMD_WORDS = 12
 export const CMD_BYTES = 48
 
-const FLAG_ANIMATING = 4, FLAG_HAS_DEADLINE = 8, FLAG_QUIT = 16
+const FLAG_ANIMATING = 4, FLAG_HAS_DEADLINE = 8, FLAG_QUIT = 16, FLAG_MODAL = 64
 export const EV_TICK = 1
 export const EV_RESIZE = 2
 export const EV_MOVE = 3
@@ -16,6 +16,16 @@ export const EV_SCROLL = 6
 export const EV_KEY = 7
 export const EV_TEXT = 8
 export const EV_KEY_UP = 18
+export const EV_A11Y_ACTION = 17
+export const A11Y_ACT_PRESS = 1
+export const A11Y_ACT_FOCUS = 2
+export const A11Y_CHECKED = 1
+export const A11Y_EXPANDED = 2
+export const A11Y_SELECTED = 4
+export const A11Y_DISABLED = 8
+export const A11Y_SELECTABLE = 16
+export const A11Y_READ_ONLY = 32
+export const STRIDE_CONTROL = 64
 
 const MOD_REPEAT = 16, WHEEL_PRECISE = 0x00400000, FIXED = 16
 // Named keys, mirroring ui.engine.mac_key; printable keys carry their lowercase scalar.
@@ -213,6 +223,184 @@ export async function pumpRequests(e, handle, fetchImpl = globalThis.fetch, cred
   return done
 }
 
+// Semantic roles: tag and ARIA role attribute, from uiweb.role_spec. An empty role
+// means the tag implies it (the field mirror is a real <input> so it also carries a
+// value). Unknown roles fall back to group.
+const ROLES = [
+  ['div', 'group'],
+  ['div', 'grid'],
+  ['div', 'region'],
+  ['div', 'list'],
+  ['div', 'listitem'],
+  ['div', 'heading'],
+  ['div', 'text'],
+  ['div', 'button'],
+  ['input', ''],
+  ['div', 'switch'],
+  ['div', 'dialog'],
+  ['div', 'group'],
+  ['div', 'radio'],
+  ['div', 'img'],
+]
+
+// Reads the controls + names planes into plain objects the mirror can place. Buffers are
+// reused across frames; a short copy returns no nodes rather than echoing stale heap bytes.
+export function readA11y(e, handle, buf = {}) {
+  const n = Number(e.read_surface_controls(handle, 0, 0))
+  const namesLen = Number(e.read_surface_names(handle, 0, 0))
+  if (n === 0) return []
+  if (!buf.ctrlPtr || n > buf.ctrlCap) {
+    if (buf.ctrlPtr) e.blood_free(buf.ctrlPtr, buf.ctrlCap * STRIDE_CONTROL)
+    buf.ctrlCap = n
+    buf.ctrlPtr = e.blood_alloc(n * STRIDE_CONTROL, 16) >>> 0
+  }
+  if (!buf.namesPtr || namesLen > buf.namesCap) {
+    if (buf.namesPtr) e.blood_free(buf.namesPtr, buf.namesCap)
+    buf.namesCap = Math.max(namesLen, 1)
+    buf.namesPtr = e.blood_alloc(buf.namesCap, 16) >>> 0
+  }
+  if (!buf.ctrlPtr || !buf.namesPtr) return []
+  if (Number(e.read_surface_controls(handle, buf.ctrlPtr, n)) !== n) return []
+  if (namesLen && Number(e.read_surface_names(handle, buf.namesPtr, namesLen)) !== namesLen) return []
+  const dv = new DataView(e.memory.buffer)
+  const dec = new TextDecoder()
+  const text = namesLen ? new Uint8Array(e.memory.buffer, buf.namesPtr, namesLen) : new Uint8Array(0)
+  const out = []
+  for (let i = 0; i < n; i++) {
+    const p = buf.ctrlPtr + i * STRIDE_CONTROL
+    const labelAt = dv.getUint32(p + 32, true), labelLen = dv.getUint32(p + 36, true)
+    const valueAt = dv.getUint32(p + 40, true), valueLen = dv.getUint32(p + 44, true)
+    out.push({
+      id: dv.getBigUint64(p, true),
+      parent: dv.getBigUint64(p + 8, true),
+      x: dv.getFloat32(p + 16, true), y: dv.getFloat32(p + 20, true),
+      w: dv.getFloat32(p + 24, true), h: dv.getFloat32(p + 28, true),
+      posInSet: dv.getUint32(p + 48, true), setSize: dv.getUint32(p + 52, true),
+      role: dv.getUint8(p + 56), flags: dv.getUint8(p + 57),
+      label: labelLen ? dec.decode(text.subarray(labelAt, labelAt + labelLen)) : '',
+      value: valueLen ? dec.decode(text.subarray(valueAt, valueAt + valueLen)) : '',
+    })
+  }
+  return out
+}
+
+const setA11yAttr = (el, name, value) => {
+  if (value === null || value === undefined || value === '' || value === false) el.removeAttribute(name)
+  else el.setAttribute(name, String(value))
+}
+
+// A transparent, viewport-fixed DOM layer over the canvas: same boxes the controls plane
+// reports, no paint of its own, so the canvas frame is pixel-identical. Real <input> field
+// mirrors give screen readers and Playwright the value; all pointer and key events bubble
+// to root and travel the same wasm input path as canvas events.
+export function createA11yMirror(canvas, opts = {}) {
+  const doc = canvas.ownerDocument || globalThis.document
+  if (!doc || !doc.body) return null
+  const root = doc.createElement('div')
+  root.setAttribute('data-uiweb-a11y', 'root')
+  root.setAttribute('role', 'group')
+  root.setAttribute('aria-label', opts.label || 'Application')
+  root.style.position = 'fixed'; root.style.inset = '0'; root.style.zIndex = '1'
+  root.style.pointerEvents = 'none'; root.style.overflow = 'hidden'
+  const css = doc.createElement('style')
+  css.textContent = '[data-uiweb-a11y] *{pointer-events:auto;outline:none!important;border:0;background:transparent;color:transparent;-webkit-text-fill-color:transparent;caret-color:transparent;padding:0;margin:0;font:inherit;appearance:none} [data-uiweb-a11y] ::selection{background:transparent;color:transparent}'
+  root.appendChild(css)
+  doc.body.appendChild(root)
+  const prior = canvas.getAttribute('aria-hidden')
+  const priorTab = canvas.getAttribute('tabindex')
+  canvas.setAttribute('aria-hidden', 'true')
+  if (priorTab !== null) canvas.removeAttribute('tabindex')
+  root.setAttribute('tabindex', '0')
+  root.style.outline = 'none'
+  const mirror = { canvas, doc, root, items: new Map(), last: [], modal: false, focused: '', onAction: opts.onAction }
+  const itemOf = ev => ev.target && ev.target.closest ? ev.target.closest('[data-uiweb-node]') : null
+  root.addEventListener('click', ev => {
+    const el = itemOf(ev)
+    // detail 0 is a synthesized activation (screen reader or programmatic). A pointer click
+    // already travelled pointerdown/up through the canvas input path; do not activate twice.
+    if (!el || ev.detail !== 0 || !mirror.onAction) return
+    mirror.onAction(A11Y_ACT_PRESS, el.uiwebId)
+  })
+  root.addEventListener('focusin', ev => {
+    const el = itemOf(ev)
+    if (!el) return
+    const key = String(el.uiwebId)
+    if (mirror.focused === key) return
+    mirror.focused = key
+    if (mirror.onAction) mirror.onAction(A11Y_ACT_FOCUS, el.uiwebId)
+  })
+  root.addEventListener('focusout', () => { mirror.focused = '' })
+  const onScroll = () => syncA11yMirror(mirror, mirror.last, mirror.modal)
+  mirror.onScroll = onScroll
+  if (globalThis.addEventListener) { globalThis.addEventListener('scroll', onScroll, true); globalThis.addEventListener('resize', onScroll) }
+  mirror.destroy = () => {
+    if (globalThis.removeEventListener) { globalThis.removeEventListener('scroll', onScroll, true); globalThis.removeEventListener('resize', onScroll) }
+    root.remove()
+    if (prior === null) canvas.removeAttribute('aria-hidden')
+    else canvas.setAttribute('aria-hidden', prior)
+    if (priorTab !== null) canvas.setAttribute('tabindex', priorTab)
+    mirror.items.clear()
+  }
+  return mirror
+}
+
+// Places the frame's controls at their canvas boxes and drops nodes that left the frame.
+export function syncA11yMirror(mirror, nodes, modal = false) {
+  if (!mirror) return
+  mirror.last = nodes || []
+  mirror.modal = modal
+  const rect = mirror.canvas.getBoundingClientRect()
+  const seen = new Set()
+  for (const n of mirror.last) {
+    if (n.id === 0n || !(n.w > 0) || !(n.h > 0)) continue
+    if (!Number.isFinite(n.x) || !Number.isFinite(n.y) || !Number.isFinite(n.w) || !Number.isFinite(n.h)) continue
+    const key = String(n.id)
+    seen.add(key)
+    const spec = ROLES[n.role] || ROLES[0]
+    let el = mirror.items.get(key)
+    if (!el) {
+      el = mirror.doc.createElement(spec[0])
+      el.uiwebId = n.id
+      el.setAttribute('data-uiweb-node', key)
+      el.setAttribute('tabindex', '-1')
+      if (spec[0] === 'input') el.type = 'text'
+      mirror.items.set(key, el)
+      mirror.root.appendChild(el)
+    }
+    if (spec[1]) el.setAttribute('role', spec[1])
+    else el.removeAttribute('role')
+    el.style.position = 'absolute'; el.style.pointerEvents = 'auto'
+    el.style.left = (rect.left + n.x) + 'px'; el.style.top = (rect.top + n.y) + 'px'
+    el.style.width = n.w + 'px'; el.style.height = n.h + 'px'
+    setA11yAttr(el, 'aria-label', n.label || null)
+    if (n.role === 9 || n.role === 12) el.setAttribute('aria-checked', (n.flags & A11Y_CHECKED) !== 0 ? 'true' : 'false')
+    else el.removeAttribute('aria-checked')
+    const selectable = (n.flags & A11Y_SELECTABLE) !== 0, selected = (n.flags & A11Y_SELECTED) !== 0
+    if (selectable) el.setAttribute('aria-selected', selected ? 'true' : 'false')
+    else if (selected) el.setAttribute('aria-selected', 'true')
+    else el.removeAttribute('aria-selected')
+    if ((n.flags & A11Y_EXPANDED) !== 0) el.setAttribute('aria-expanded', 'true')
+    else el.removeAttribute('aria-expanded')
+    if ((n.flags & A11Y_DISABLED) !== 0) el.setAttribute('aria-disabled', 'true')
+    else el.removeAttribute('aria-disabled')
+    if ((n.flags & A11Y_READ_ONLY) !== 0) el.setAttribute('aria-readonly', 'true')
+    else el.removeAttribute('aria-readonly')
+    if (n.setSize > 0) { el.setAttribute('aria-posinset', String(n.posInSet)); el.setAttribute('aria-setsize', String(n.setSize)) }
+    else { el.removeAttribute('aria-posinset'); el.removeAttribute('aria-setsize') }
+    if (n.role === 5) el.setAttribute('aria-level', '2')
+    else el.removeAttribute('aria-level')
+    if (n.role === 10 && modal) el.setAttribute('aria-modal', 'true')
+    else el.removeAttribute('aria-modal')
+    if (spec[0] === 'input' && el.value !== n.value) el.value = n.value
+  }
+  for (const [key, el] of mirror.items) {
+    if (seen.has(key)) continue
+    if (mirror.doc.activeElement === el) el.blur()
+    el.remove()
+    mirror.items.delete(key)
+  }
+}
+
 // Loads the module, opens one surface and drives frames + input until quit.
 export async function start(opts) {
   const { wasm, canvas, onError = err => console.error(err) } = opts
@@ -228,9 +416,15 @@ export async function start(opts) {
   const handle = e.open_surface(width, height, 0)
   if (!handle) throw Error('open_surface failed')
   const ctx = canvas.getContext('2d')
+  const canMirror = opts.a11y !== false && canvas.ownerDocument && typeof e.read_surface_controls === 'function' && typeof e.read_surface_names === 'function'
+  const mirror = canMirror ? createA11yMirror(canvas, {
+    label: opts.a11yLabel,
+    onAction: (action, id) => send(EV_A11Y_ACTION, action, Number(id & 0xffffffffn), Number((id >> 32n) & 0xffffffffn)),
+  }) : null
+  const a11yBuf = {}
   const pump = opts.net !== false
   let cmdsPtr = 0, cmdsCap = 0, textPtr = 0, textCap = 0, running = true, timer = 0
-  const stop = () => { if (!running) return; running = false; if (timer) clearTimeout(timer); e.close_surface(handle) }
+  const stop = () => { if (!running) return; running = false; if (timer) clearTimeout(timer); if (mirror) mirror.destroy(); e.close_surface(handle) }
   const frame = (now, kind = 0, mods = 0, a = 0, b = 0) => {
     if (!running) return { ok: false, flags: 0, deadlineMs: 0 }
     if (!e.step_surface(handle, BigInt(Math.round(now * 1e6)), kind, mods, a, b, headerPtr, HEADER_WORDS)) { stop(); return { ok: false, flags: 0, deadlineMs: 0 } }
@@ -247,6 +441,12 @@ export async function start(opts) {
     // replaying it paints stale controls and text (the phone drawer ghost).
     execute(ctx, dv, cmdsPtr, need / CMD_WORDS, new Uint8Array(e.memory.buffer, textPtr || 0, textBytes))
     const deadlineMs = Number(dv.getBigUint64(headerPtr + 64, true)) / 1e6
+    // The mirror reads after the paint; readA11y may grow memory, so no `dv` view may be used
+    // past this point (the line above already consumed it).
+    if (mirror) {
+      try { syncA11yMirror(mirror, readA11y(e, handle, a11yBuf), (flags & FLAG_MODAL) !== 0) }
+      catch (err) { onError(err) }
+    }
     return { ok: !(flags & FLAG_QUIT), flags, deadlineMs }
   }
   const schedule = res => {
@@ -261,14 +461,18 @@ export async function start(opts) {
   const send = (kind, mods = 0, a = 0, b = 0) => { try { schedule(frame(performance.now(), kind, mods, a, b)) } catch (err) { stop(); onError(err) } }
   // Input mapping: pointer and wheel payloads are points in 1/16 units (HostEvent.input)
   // divides by 16), key payloads are ui.engine.mac_key codes, mods are mac_mods bits.
-  const px = ev => Math.round(ev.offsetX * FIXED), py = ev => Math.round(ev.offsetY * FIXED)
-  canvas.addEventListener('pointermove', ev => send(EV_MOVE, mods(ev), px(ev), py(ev)))
+  // Events arrive on the canvas and on mirror elements; client coordinates are translated
+  // to canvas points so both paths produce the same HostEvent payload.
+  const point = ev => { const r = canvas.getBoundingClientRect(); return [Math.round((ev.clientX - r.left) * FIXED), Math.round((ev.clientY - r.top) * FIXED)] }
+  const inputEls = mirror ? [canvas, mirror.root] : [canvas]
+  const listen = (type, fn, opts) => { for (const el of inputEls) el.addEventListener(type, fn, opts) }
+  listen('pointermove', ev => { const [x, y] = point(ev); send(EV_MOVE, mods(ev), x, y) })
   let dragging = false
-  canvas.addEventListener('pointerdown', ev => { dragging = true; canvas.setPointerCapture?.(ev.pointerId); canvas.focus(); send(EV_DOWN, mods(ev), px(ev), py(ev)) })
-  canvas.addEventListener('pointerup', ev => { dragging = false; canvas.releasePointerCapture?.(ev.pointerId); send(EV_UP, mods(ev), px(ev), py(ev)) })
-  canvas.addEventListener('pointercancel', ev => { if (!dragging) return; dragging = false; send(EV_UP, mods(ev), px(ev), py(ev)) })
-  canvas.addEventListener('pointerleave', ev => { if (!dragging) send(EV_MOVE, 0, -1, -1) })
-  canvas.addEventListener('wheel', ev => { ev.preventDefault(); send(EV_SCROLL, (ev.deltaMode === 0 ? WHEEL_PRECISE : 0) | mods(ev), Math.round(ev.deltaX * FIXED), Math.round(ev.deltaY * FIXED)) }, { passive: false })
+  listen('pointerdown', ev => { dragging = true; if (ev.target === canvas) canvas.setPointerCapture?.(ev.pointerId); (mirror ? mirror.root : canvas).focus(); const [x, y] = point(ev); send(EV_DOWN, mods(ev), x, y) })
+  listen('pointerup', ev => { dragging = false; canvas.releasePointerCapture?.(ev.pointerId); const [x, y] = point(ev); send(EV_UP, mods(ev), x, y) })
+  listen('pointercancel', ev => { if (!dragging) return; dragging = false; const [x, y] = point(ev); send(EV_UP, mods(ev), x, y) })
+  listen('pointerleave', ev => { if (!dragging && !(mirror && mirror.root.contains(ev.relatedTarget))) send(EV_MOVE, 0, -1, -1) })
+  listen('wheel', ev => { ev.preventDefault(); send(EV_SCROLL, (ev.deltaMode === 0 ? WHEEL_PRECISE : 0) | mods(ev), Math.round(ev.deltaX * FIXED), Math.round(ev.deltaY * FIXED)) }, { passive: false })
   const onKey = down => ev => {
     const code = keyCode(ev)
     if (!code) return
@@ -279,9 +483,9 @@ export async function start(opts) {
     ev.preventDefault()
     send(EV_KEY, mods(ev) | (ev.repeat ? MOD_REPEAT : 0), down ? code : 0, down ? 0 : code)
   }
-  canvas.addEventListener('keydown', onKey(true))
-  canvas.addEventListener('keyup', onKey(false))
-  canvas.addEventListener('beforeinput', ev => {
+  listen('keydown', onKey(true))
+  listen('keyup', onKey(false))
+  listen('beforeinput', ev => {
     // Paste and drop carry text the key path never sees; route it as a produced character run.
     const data = ev.dataTransfer?.getData('text') ?? ev.data ?? ''
     if (!data) return
@@ -299,5 +503,5 @@ export async function start(opts) {
   if (globalThis.ResizeObserver) new ResizeObserver(onResize).observe(canvas)
   else globalThis.addEventListener?.('resize', onResize)
   try { schedule(frame(performance.now(), EV_TICK)) } catch (err) { stop(); onError(err); throw err }
-  return { stop, frame }
+  return { stop, frame, mirror }
 }
