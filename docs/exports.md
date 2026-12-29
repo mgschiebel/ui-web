@@ -149,8 +149,10 @@ Verified in headless Chromium: the page loads the emitted module and the built w
 paints (the fixture's `Arm` label renders, `fixtures/hello/headless.png`), a click lands on the
 canvas without errors, and the only console message is a missing `favicon.ico`. Input and edit
 frames are covered headlessly in node as well: `executor_smoke.mjs` clicks the text field through
-the wasm boundary and re-executes the resulting command stream, and `blood test` asserts the click
-focuses the field and `edit_surface(..., TYPE, ...)` commits text into the frame's text plane.
+the wasm boundary, types `Z`, re-executes the resulting command stream and asserts the `fillText`
+lands inside the field rect (so the strip visibly shows the typed value); `blood test` asserts the
+click focuses the field, `edit_surface(..., TYPE, ...)` commits text into the text plane, and a
+visible run inside the field box paints it.
 
 ## Text, IME and pointer drag
 
@@ -158,6 +160,12 @@ focuses the field and `edit_surface(..., TYPE, ...)` commits text into the frame
   layout are already applied); named keys and modifier chords go out as `EV_KEY`. A focused
   single-line field types both (`ui.KeyIn.Char` in `step.blood`), and the bootstrap never sends
   both for one keypress, so nothing double-types.
+- **Single-line field values are painted by the canvas.** Upstream `ui.web` drops a field's value
+  run from the stream because an HTML `<input>` overlay paints it. ui-web has no such overlay, so
+  v0.3.4 keeps non-empty single-line field spans in the run stream and only suppresses their
+  caret/selection quads. The text plane already carried the value since v0.3.2; before this fix the
+  painted strip stayed empty. `executor_smoke.mjs` asserts a `fillText` for the typed value inside
+  the field control's rect, and `hello_tests.blood` asserts a visible run inside the field box.
 - **Paste / drop** (`beforeinput` with data) is routed as one `EV_TEXT` per scalar: the browser host
   has no clipboard-text channel into `step_surface`, and the field-level paste path is
   `edit_surface(..., PASTE, ...)` driven by the editor bridge.
@@ -293,9 +301,9 @@ Text classification also covers layout input: `isText` accepts a single scalar t
 Cmd/Ctrl chord, and still treats AltGr as text (it sets `ctrlKey` on Windows and `altKey`
 elsewhere, and `ev.key` already holds the produced character).
 
-Verified in headless Chromium: click the canvas, Tab to the field, type `H`, `i`, `!` — the frame
-shows exactly `Hi!` (`fixtures/hello/headless-typing.png`), and `keyboard_smoke.mjs` drives the same
-scalars through the wasm boundary in node (`typed "Hi!..."`).
+Verified in headless Chromium: click the canvas, Tab to the field, type `H`, `i`, `!` — the status
+line and the field strip both show exactly `Hi!` (`fixtures/hello/headless-typing.png`), and
+`keyboard_smoke.mjs` drives the same scalars through the wasm boundary in node (`typed "Hi!..."`).
 
 ## Host helpers: file saves and WebAuthn
 

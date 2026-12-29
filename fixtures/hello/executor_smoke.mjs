@@ -54,15 +54,19 @@ assert.ok(colors.every(c => typeof c !== 'string' || c.startsWith('rgba(') || c 
 const nctrlWant = new DataView(e.memory.buffer).getUint32(headerPtr + 44, true)
 const controlsPtr = alloc(Math.max(nctrlWant, 1) * 64)
 const nctrl = e.read_surface_controls(handle, controlsPtr, nctrlWant)
-let fieldX = 0, fieldY = 0
+let field = null
 for (let i = 0; i < nctrl; i++) {
   const p = controlsPtr + i * 64
   if (e.memory.buffer.byteLength && new DataView(e.memory.buffer).getUint8(p + 56) === 8) {
-    fieldX = new DataView(e.memory.buffer).getFloat32(p + 16, true) + new DataView(e.memory.buffer).getFloat32(p + 24, true) / 2
-    fieldY = new DataView(e.memory.buffer).getFloat32(p + 20, true) + new DataView(e.memory.buffer).getFloat32(p + 28, true) / 2
+    const x = new DataView(e.memory.buffer).getFloat32(p + 16, true)
+    const y = new DataView(e.memory.buffer).getFloat32(p + 20, true)
+    const w = new DataView(e.memory.buffer).getFloat32(p + 24, true)
+    const h = new DataView(e.memory.buffer).getFloat32(p + 28, true)
+    field = { x, y, w, h, cx: x + w / 2, cy: y + h / 2 }
   }
 }
-assert.ok(fieldX > 0 || fieldY > 0, 'field control found')
+assert.ok(field, 'field control found')
+const { cx: fieldX, cy: fieldY } = field
 assert.equal(e.step_surface(handle, 2_000_000n, 4, 0, Math.round(fieldX * 16), Math.round(fieldY * 16), headerPtr, 32), 1, 'pointer down accepted')
 assert.equal(e.step_surface(handle, 3_000_000n, 5, 0, Math.round(fieldX * 16), Math.round(fieldY * 16), headerPtr, 32), 1, 'pointer up accepted')
 dv = new DataView(e.memory.buffer)
@@ -92,17 +96,22 @@ assert.ok(typedText.includes('Z'), `typed character reached the text plane (saw 
 const typedWords = Number(e.read_cmds(handle, 0, 0))
 const typedPtr = alloc(typedWords * 4)
 assert.equal(Number(e.read_cmds(handle, typedPtr, typedWords)), typedWords)
-let typedRuns = 0
+const typedCalls = []
 const typedCtx = new Proxy({}, {
   get(t, k) {
     if (k === 'createLinearGradient') return () => ({ addColorStop: () => {} })
     if (typeof k === 'string' && t[k] !== undefined) return t[k]
-    return (...args) => { if (k === 'fillText') typedRuns++ }
+    return (...args) => { typedCalls.push([k, ...args]) }
   },
-  set(t, k, v) { t[k] = v; return true },
+  set(t, k, v) { t[k] = v; typedCalls.push([`set:${k}`, v]); return true },
 })
 execute(typedCtx, new DataView(e.memory.buffer), typedPtr, typedWords / CMD_WORDS, new Uint8Array(e.memory.buffer, typedTextPtr, typedBytes))
-assert.ok(typedRuns > 0, 'typed frame paints text')
+const typedTexts = typedCalls.filter(c => c[0] === 'fillText')
+assert.ok(typedTexts.some(c => String(c[1]).includes('Z')), 'typed value is painted, not only in the text plane')
+// The field's own run, not the app's bound status label at the top of the panel.
+assert.ok(typedTexts.some(c => String(c[1]).includes('Z')
+  && c[2] >= field.x - 1 && c[2] <= field.x + field.w + 1
+  && c[3] >= field.y - 1 && c[3] <= field.y + field.h + 1), 'typed value is painted inside the field strip')
 
 assert.equal(e.close_surface(handle), 1)
 console.log(`executor ok: ${need / CMD_WORDS} commands, ${texts.length} text runs, ${colors.length} fill styles, label ${JSON.stringify(texts[0])}`)

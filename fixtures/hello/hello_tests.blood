@@ -33,20 +33,51 @@ test "the exported window opens, steps, reads and closes" {
 @derive(Copy)
 priv struct Hit {
     id: u64
+    x: f32
+    y: f32
+    w: f32
+    h: f32
     cx: f32
     cy: f32
 }
 
-/// First control with `role`, and its centre in points.
+/// First control with `role`, its box, and its centre in points.
 priv fn find_role(nodes: [ui.engine.A11yNode], role: u8) -> Option<Hit> {
     let i = 0u64
     while i < nodes.len() {
         let n = nodes[i]
         i += 1u64
         if n.role != role { continue }
-        return .Some(Hit { id: n.id, cx: n.x + n.w / 2.0, cy: n.y + n.h / 2.0 })
+        return .Some(Hit { id: n.id, x: n.x, y: n.y, w: n.w, h: n.h,
+            cx: n.x + n.w / 2.0, cy: n.y + n.h / 2.0 })
     }
     .None
+}
+
+/// True when a run inside `hit`'s box paints `needle` (the field's visible value).
+priv fn run_in_box(bytes: [u8], runs: [ui.engine.TextRun], needle: str, hit: Hit) -> bool {
+    for r in runs {
+        let off = r.byte_off.to_u64()
+        let len = r.byte_len.to_u64()
+        if len < needle.len() || off + len > bytes.len() { continue }
+        let rect = std.simd.f32x4.to_array(r.rect)
+        if !(rect[2] > 0.0 && rect[3] > 0.0) { continue }
+        if rect[0] < hit.x - 1.0 || rect[1] < hit.y - 1.0
+            || rect[0] + rect[2] > hit.x + hit.w + 1.0
+            || rect[1] + rect[3] > hit.y + hit.h + 1.0 { continue }
+        let j = 0u64
+        while j + needle.len() <= len {
+            let same = true
+            let k = 0u64
+            while k < needle.len() && same {
+                if bytes[off + j + k] != needle.byte(k) { same = false }
+                k += 1u64
+            }
+            if same { return true }
+            j += 1u64
+        }
+    }
+    false
 }
 
 priv fn contains_text(bytes: [u8], needle: str) -> bool {
@@ -105,6 +136,10 @@ test "a click focuses the field and an edit frame commits text" {
     let text = Vec.filled<u8>(text_len.to_u64(), 0u8)
     assert text_base(handle, mut text) == text_len
     assert contains_text(text.view_of(), "hi")
+    // The typed value must be a painted run inside the field, not just text-plane bytes.
+    let runs = Vec.filled<ui.engine.TextRun>(header[5u64].to_u64(), zero_run())
+    assert read_surface_runs(handle, mut runs) == header[5u64]
+    assert run_in_box(text.view_of(), runs.view_of(), "hi", target)
     assert close_surface(handle)
 }
 
