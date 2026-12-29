@@ -131,3 +131,91 @@ test "a produced character arrives as EV_TEXT and types into the focused field" 
     // mac_key code, and 90 is 'Z' as a scalar, which ui treats as a character too.
     assert close_surface(handle)
 }
+
+priv fn find_run_rgb(bytes: [u8], runs: [ui.engine.TextRun], needle: str) -> Option<[u8; 4]> {
+    let i = 0u64
+    while i < runs.len() {
+        let r = runs[i]
+        let off = r.byte_off.to_u64()
+        let len = r.byte_len.to_u64()
+        if len == needle.len() && off + len <= bytes.len() {
+            let same = true
+            let k = 0u64
+            while k < len && same {
+                if bytes[off + k] != needle.byte(k) { same = false }
+                k += 1u64
+            }
+            if same { return .Some(r.rgba) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+test "set_viewport relayouts across the breakpoint without an EV_RESIZE step" {
+    let handle = open_surface(900.0, 600.0, false)
+    let header = [0u32; 32]
+    assert step_surface(handle, 1_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let wide = Vec.filled<u8>(header[10u64].to_u64(), 0u8)
+    assert text_base(handle, mut wide) == header[10u64]
+    assert contains_text(wide.view_of(), "Row gamma")
+    // Only the viewport export changes; the next tick must use the narrow tree.
+    assert set_viewport(handle, 390.0, 844.0, 1.0) == 1u32
+    assert step_surface(handle, 2_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let narrow = Vec.filled<u8>(header[10u64].to_u64(), 0u8)
+    assert text_base(handle, mut narrow) == header[10u64]
+    assert !contains_text(narrow.view_of(), "Row gamma")
+    assert !contains_text(narrow.view_of(), "Row alpha")
+    assert close_surface(handle)
+}
+
+test "set_theme switches the surface ink used by field text" {
+    let handle = open_surface(400.0, 300.0, false)
+    let header = [0u32; 32]
+    assert step_surface(handle, 1_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let dark_text = Vec.filled<u8>(header[10u64].to_u64(), 0u8)
+    assert text_base(handle, mut dark_text) == header[10u64]
+    let dark_runs = Vec.filled<ui.engine.TextRun>(header[5u64].to_u64(), zero_run())
+    assert read_surface_runs(handle, mut dark_runs) == header[5u64]
+    let .Some(dark) = find_run_rgb(dark_text.view_of(), dark_runs.view_of(), "Theme") else { assert false; return }
+    assert dark[0u8] > 200u8
+    assert set_theme(handle, true) == 1u32
+    assert step_surface(handle, 2_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let light_text = Vec.filled<u8>(header[10u64].to_u64(), 0u8)
+    assert text_base(handle, mut light_text) == header[10u64]
+    let light_runs = Vec.filled<ui.engine.TextRun>(header[5u64].to_u64(), zero_run())
+    assert read_surface_runs(handle, mut light_runs) == header[5u64]
+    let .Some(light) = find_run_rgb(light_text.view_of(), light_runs.view_of(), "Theme") else { assert false; return }
+    assert light[0u8] < 60u8
+    assert close_surface(handle)
+}
+
+/// True when any command in `words` carries packed rgba `c` in either color slot.
+priv fn contains_color(words: [u32], c: u32) -> bool {
+    let i = 0u64
+    while i + uiweb.CMD_WORDS <= words.len() {
+        if words[i + 1u64] == c || words[i + 2u64] == c { return true }
+        i += uiweb.CMD_WORDS
+    }
+    false
+}
+
+test "a shrunk frame does not repaint the previous plane tail" {
+    let handle = open_surface(900.0, 600.0, false)
+    let header = [0u32; 32]
+    assert step_surface(handle, 1_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let probe = Vec.with_capacity<u32>(0u64)
+    let wide_n = read_cmds(handle, mut probe)
+    let wide = Vec.filled<u32>(wide_n, 0u32)
+    assert read_cmds(handle, mut wide) == wide_n
+    let marker = uiweb.pack_rgba(255u32, 0u32, 255u32, 255u32)
+    assert contains_color(wide.view_of(), marker)
+    // Shrink: the wide marker quad and row runs are the old tail of the grown scratch planes.
+    assert set_viewport(handle, 390.0, 844.0, 1.0) == 1u32
+    assert step_surface(handle, 2_000_000u64, 1u32, 0u32, 0i32, 0i32, mut header) == 1u32
+    let narrow_n = read_cmds(handle, mut probe)
+    let narrow = Vec.filled<u32>(narrow_n, 0u32)
+    assert read_cmds(handle, mut narrow) == narrow_n
+    assert !contains_color(narrow.view_of(), marker)
+    assert close_surface(handle)
+}

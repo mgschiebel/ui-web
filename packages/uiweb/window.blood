@@ -56,6 +56,16 @@ pub fn Host.edit<A: ui.App<Msg>, Msg: std.Clone>(
     ok
 }
 
+/// Resizes the driven surface's layout viewport (CSS points), so live resize re-lays out.
+pub fn Host.resize<A, Msg>(mut h: Host<A, Msg>, width: f32, height: f32) -> () {
+    h.surface.resize(width, height)
+}
+
+/// Applies the surface's ink palette (see `Surface.set_theme`).
+pub fn Host.set_theme<A, Msg>(mut h: Host<A, Msg>, theme: ui.tokens.Theme) -> () {
+    h.surface.set_theme(theme)
+}
+
 /// The surface this host drives, for the plane copies the export layer exposes.
 pub fn Host.surface<A, Msg>(h: Host<A, Msg>) -> view uiweb.Surface<Msg> from { h } {
     h.surface

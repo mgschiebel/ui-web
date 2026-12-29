@@ -20,7 +20,7 @@ impl ui.App<SurfaceMsg> for SurfaceApp {
     }
 }
 
-priv fn declared(surface: Surface<SurfaceMsg>, bytes: u32) -> str {
+priv fn declared<Msg>(surface: Surface<Msg>, bytes: u32) -> str {
     let buf = Vec.filled<u8>(bytes.to_u64(), 0u8)
     let _ = surface.copy_text(mut buf)
     std.text.from_utf8_lossy(buf.view_of())
@@ -46,4 +46,97 @@ test "the ported projection keeps the ABI v2 sizes" {
     assert std.mem.size_of<SurfaceWire>() == STRIDE_SURFACE
     assert HEADER_WORDS == 32u64
     assert ABI_VERSION == 2u32
+}
+
+@derive(Copy, Eq)
+enum BreakMsg { None }
+
+/// A breakpoint app: the wide tree is a different root and paints an extra label.
+@derive(Copy)
+struct BreakApp {}
+
+impl ui.App<BreakMsg> for BreakApp {
+    fn draw(s: BreakApp, mut v: ui.View<BreakMsg>) {
+        let _ = s
+        let wide = v.width() >= 600.0
+        v.col(if wide { "wide" } else { "narrow" }, ui.Box {}, |mut v| {
+            v.text("t", if wide { "Wide" } else { "Narrow" }, ui.StyleId.none())
+        })
+    }
+    fn on(mut s: BreakApp, msg: BreakMsg, mut cmds: ui.Cmds<BreakMsg>) {
+        let _ = msg
+        let _ = s
+        let _ = cmds
+    }
+}
+
+test "resize updates the layout viewport instead of only the paint size" {
+    let app = BreakApp {}
+    let surface = Surface.open<BreakMsg>(390.0, 844.0, false)
+    let h1 = surface.step(mut app, 1_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h1.text_bytes).contains("Narrow")
+    // A viewport-reading tree rebuilds at the new size; a tick-only step still re-lays out.
+    surface.resize(900.0, 600.0)
+    let h2 = surface.step(mut app, 2_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h2.text_bytes).contains("Wide")
+    // Resizing back across the breakpoint returns to the narrow tree.
+    surface.resize(390.0, 844.0)
+    let h3 = surface.step(mut app, 3_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h3.text_bytes).contains("Narrow")
+}
+
+/// The rgb of the first run whose bytes equal `needle`.
+priv fn run_rgb(surface: Surface<SurfaceMsg>, needle: str) -> Option<[u8; 4]> {
+    let text = Vec.filled<u8>(4096u64, 0u8)
+    let n = surface.copy_text(mut text)
+    let bytes = text.view_of()
+    let runs = Vec.filled<ui.engine.TextRun>(128u64, zero_run())
+    let nr = surface.copy_runs(mut runs)
+    let i = 0u64
+    while i < nr {
+        let r = runs[i]
+        let off = r.byte_off.to_u64()
+        let len = r.byte_len.to_u64()
+        if len == needle.len() && off + len <= n.to_u64() {
+            let same = true
+            let k = 0u64
+            while k < len && same {
+                if bytes[off + k] != needle.byte(k) { same = false }
+                k += 1u64
+            }
+            if same { return .Some(r.rgba) }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+test "set_theme repaints default ink with the light palette" {
+    let app = SurfaceApp { label: "ink" }
+    let surface = Surface.open<SurfaceMsg>(320.0, 200.0, false)
+    let h1 = surface.step(mut app, 1_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert declared(surface, h1.text_bytes).contains("ink")
+    let .Some(dark) = run_rgb(surface, "ink") else { assert false; return }
+    assert dark[0u8] > 200u8
+    // The field text uses the window ink; switching to Paper makes that ink dark.
+    surface.set_theme(ui.tokens.Theme.Light)
+    let _ = surface.step(mut app, 2_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    let .Some(light) = run_rgb(surface, "ink") else { assert false; return }
+    assert light[0u8] < 60u8
+}
+
+priv fn zero_run() -> ui.engine.TextRun {
+    ui.engine.TextRun {
+        rect: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        clip: std.simd.f32x4.from_array([0.0, 0.0, 0.0, 0.0])
+        byte_off: 0u32
+        byte_len: 0u32
+        size_milli: 0u16
+        face: 0u8
+        align: 0u8
+        rgba: [0u8, 0u8, 0u8, 0u8]
+        shift: std.simd.f32x2.from_array([0.0, 0.0])
+        loose: 0.0
+        fade_y: 0.0
+    }
 }

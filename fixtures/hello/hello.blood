@@ -21,6 +21,10 @@ struct App {
 }
 
 priv fn draw_app(s: App, mut v: ui.View<Msg>) {
+        // A breakpoint so the host's live-resize path is observable: a viewport-reading draw
+        // rebuilds on resize, and the wide tree paints three extra labels.
+        let desk: bool = v.width() >= 600.0
+        let root = if desk { "root-wide" } else { "root-narrow" }
         // Explicit styles so the fixture reads on a browser page: a panel, a raised button and a
         // field well. The host paints what the app asks for; nothing comes from page CSS.
         let panel = v.style(ui.Style { bg: .Some(ui.Color { r: 0.09, g: 0.10, b: 0.13, a: 1.0 }) })
@@ -34,14 +38,27 @@ priv fn draw_app(s: App, mut v: ui.View<Msg>) {
             radius: 6.0
             pad: ui.Insets { left: 8.0, top: 4.0, right: 8.0, bottom: 4.0, specified: true }
         })
-        v.col("root", ui.Box { style: panel }, |mut v| {
+        // Wide-only paint marker: a stale quad tail from the previous frame is visible as this fill.
+        let marker = v.style(ui.Style { bg: .Some(ui.Color { r: 1.0, g: 0.0, b: 1.0, a: 1.0 }) })
+        v.col(root, ui.Box { style: panel }, |mut v| {
+            // A constant run whose ink follows the surface theme (used by the theme test).
+            v.text("caption", "Theme", ui.StyleId.none())
             v.text("status", s.name.clone(), ui.StyleId.none())
             v.button_styled("arm", "Arm", raised, Msg.None)
             // A single-line field, so the fixture can exercise edit frames end to end.
             v.button_styled("fetch", "Fetch", raised, Msg.Fetch)
             v.button_styled("save", "Save", raised, Msg.Save)
+            // The 34 pt strip is `ui.FieldSpec`'s default and fits inside a consumer's 44 pt frame.
+            // For a 44 pt touch target pass `ui.FieldSpec { h: .Fixed { pt: 44.0 } }`; the default
+            // lives in `pkg/ui`, so that change belongs to the consumer (skaldsaga), not uiweb.
             v.field("name", "Name", s.name.clone(), ui.FieldSpec { style: well }, { move text => Msg.Field { text: move text } })
 
+            if desk {
+                v.text("wide-0", "Row alpha", ui.StyleId.none())
+                v.text("wide-1", "Row beta", ui.StyleId.none())
+                v.text("wide-2", "Row gamma", ui.StyleId.none())
+                v.button_box("wide-marker", "W", .Fixed { pt: 20.0 }, .Fixed { pt: 20.0 }, marker, Msg.None)
+            }
             for i in 0u64..s.rows {
                 v.row_ix(i, ui.Box { h: .Fixed { pt: 4.0 } }, |mut _v| {})
             }
@@ -159,14 +176,24 @@ pub fn step_surface(
     let _ = s.surface.copy_runs(mut s.runs)
     let _ = s.surface.copy_clips(mut s.clips)
     let _ = s.surface.copy_controls(mut s.controls)
-    let (field, pointer) = uiweb.suppression_targets(h.focus, s.controls.view_of(), false)
+    let nodes = s.controls.view_of()[0u64..h.controls.to_u64()]
+    let (field, pointer) = uiweb.suppression_targets(h.focus, nodes, false)
     s.cmds.clear_all()
-    uiweb.paint_frame(mut s.cmds, s.quads.view_of(), s.strokes.view_of(), s.runs.view_of(),
-        s.clips.view_of(), field, pointer, h.text_bytes.to_u64(), s.width, s.height, s.scale, true)
+    // The scratch planes only grow and `copy_*` leaves the tail untouched: pass this frame's
+    // prefix, or the previous, larger frame's quads/runs would be painted again.
+    let qn = h.quads.to_u64()
+    let sn = h.strokes.to_u64()
+    let rn = h.runs.to_u64()
+    let cn = h.clips.to_u64()
+    uiweb.paint_frame(mut s.cmds,
+        s.quads.view_of()[0u64..qn], s.strokes.view_of()[0u64..sn],
+        s.runs.view_of()[0u64..rn], s.clips.view_of()[0u64..cn],
+        field, pointer, h.text_bytes.to_u64(), s.width, s.height, s.scale, true)
     ok
 }
 
-/// Viewport and device scale for the next frames (CSS points and pixel ratio).
+/// Viewport and device scale for the next frames (CSS points and pixel ratio). The scene's layout
+/// viewport moves with it, so a resize re-lays out even without an `EV_RESIZE` step.
 @export("set_viewport")
 pub fn set_viewport(handle: u64, width: f32, height: f32, scale: f32) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
@@ -174,6 +201,16 @@ pub fn set_viewport(handle: u64, width: f32, height: f32, scale: f32) -> u32 {
     s.width = width
     s.height = height
     s.scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 }
+    s.surface.resize(width, height)
+    1u32
+}
+
+/// Debug: choose the surface's ink palette (`true` = light), so a host theme can be smoked.
+@export("set_theme")
+pub fn set_theme(handle: u64, light: bool) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.surface.set_theme(if light { ui.tokens.Theme.Light } else { ui.tokens.Theme.Dark })
     1u32
 }
 

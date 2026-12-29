@@ -242,8 +242,10 @@ export async function start(opts) {
     const need = Number(e.read_cmds(handle, cmdsPtr, cmdsCap))
     if (need > cmdsCap) { if (cmdsPtr) e.blood_free(cmdsPtr, cmdsCap * 4); cmdsCap = need; cmdsPtr = alloc(cmdsCap * 4); e.read_cmds(handle, cmdsPtr, cmdsCap) }
     dv = new DataView(e.memory.buffer)
-    // `execute` takes a command count; the buffer holds CMD_WORDS words per command.
-    execute(ctx, dv, cmdsPtr, cmdsCap / CMD_WORDS, new Uint8Array(e.memory.buffer, textPtr || 0, textBytes))
+    // `execute` takes a command count. Use the words this frame returned, never the
+    // buffer capacity: a reused larger buffer keeps the previous frame's tail, and
+    // replaying it paints stale controls and text (the phone drawer ghost).
+    execute(ctx, dv, cmdsPtr, need / CMD_WORDS, new Uint8Array(e.memory.buffer, textPtr || 0, textBytes))
     const deadlineMs = Number(dv.getBigUint64(headerPtr + 64, true)) / 1e6
     return { ok: !(flags & FLAG_QUIT), flags, deadlineMs }
   }

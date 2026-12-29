@@ -118,6 +118,36 @@ pub fn Surface.open_with_capacity<Msg>(capacity: u64, width: f32, height: f32, r
     }
 }
 
+/// Applies the theme the browser surface paints default ink with (such as a field's value when its
+/// style sets no `color`). `Surface.open` opens dark; call this before the first step, or after a
+/// theme switch, and the next step rebuilds with the new palette.
+pub fn Surface.set_theme<Msg>(mut s: Surface<Msg>, theme: ui.tokens.Theme) {
+    let same = match theme {
+        .Dark => s.shell.core.theme is .Dark
+        .Light => s.shell.core.theme is .Light
+    }
+    if same { return }
+    s.shell.core.theme = theme
+    s.win.invalidate()
+}
+
+/// Resizes the layout viewport in CSS points, which is what `set_viewport` must do for a live
+/// resize: update the scene's viewport, not only the paint size, so the next step re-lays out
+/// (a viewport-reading tree rebuilds) instead of scaling the last layout.
+pub fn Surface.resize<Msg>(mut s: Surface<Msg>, width: f32, height: f32) {
+    let w = ui.nonneg_f32(width)
+    let h = ui.nonneg_f32(height)
+    if w == s.win.slab.v.vw && h == s.win.slab.v.vh { return }
+    s.win.slab.v.vw = w
+    s.win.slab.v.vh = h
+    // Same choice as `ui.step.input_apply` for `Input.Resize`.
+    s.win.pending = s.win.pending.join(if s.win.slab.v.reads_viewport {
+        ui.engine.FrameKind.Rebuild { cause: ui.engine.Cause.Viewport }
+    } else {
+        ui.engine.FrameKind.Relayout
+    })
+}
+
 /// Grows the underlying window and frame scratch reservations while preserving live state.
 pub fn Surface.reserve<Msg>(mut s: Surface<Msg>, new_cap: u64) {
     s.win.reserve(new_cap)

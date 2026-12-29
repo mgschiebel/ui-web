@@ -60,6 +60,7 @@ sketch in the earlier plans, and the copy costs the same walk `read_surface_text
 ```sh
 blood build fixtures/hello --target wasm32-unknown-unknown --emit cdylib -o /tmp/hello.wasm
 node fixtures/hello/smoke.mjs /tmp/hello.wasm
+node fixtures/hello/resize_smoke.mjs /tmp/hello.wasm
 ```
 
 `fixtures/hello/smoke.mjs` is dev tooling, not shipped source (excluded in `purity.config.blood`).
@@ -126,7 +127,17 @@ sending `EV_RESIZE`. A consumer therefore needs one export beyond the wire ABI:
 
 | Export | Signature | Notes |
 | --- | --- | --- |
-| `set_viewport` | `(handle, width: f32, height: f32, scale: f32) -> u32` | CSS size and pixel ratio for later frames. |
+| `set_viewport` | `(handle, width: f32, height: f32, scale: f32) -> u32` | CSS size and pixel ratio for later frames; also resizes the layout viewport. |
+
+`set_viewport` must move the scene's layout viewport (`uiweb.Surface.resize`), not only the paint
+size. A host that only records the new width and height keeps painting the last layout scaled up,
+which is what a live window resize looked like before v0.3.3. The generated bootstrap still sends
+`EV_RESIZE`; either path re-lays out, so a host may rely on the export or the event (sending both
+costs one repeated relayout on the resize frame, not a wrong frame). A consumer whose `set_viewport`
+only stores the paint size (Skaldsaga's v0.3.2 export does) needs the one-line
+`s.surface.resize(width, height)` when it upgrades.
+`fixtures/hello/resize_smoke.mjs` drives the real observer and asserts the breakpoint tree changes
+(wide rows disappear) without replaying the previous frame.
 
 ## Headless-browser smoke (dev-only)
 
@@ -172,10 +183,22 @@ so the quads had no contrast. `fixtures/hello` now styles its panel, button and 
 (`ui.Style.bg`/`radius`/`pad`), and the screenshot shows a panel, a raised rounded button and a
 field well.
 
-That investigation also found a real executor bug: `start()` passed the command-buffer *word* count
-to `execute`, which iterates commands, so it walked ~12x past the stream into zeroed heap. The
-emitted loader now passes `cmdsCap / CMD_WORDS`, and `execute` documents that its `words` argument is
-a command count.
+That investigation also found a real executor bug: `start()` passed the command-buffer *word*
+count to `execute`, which iterates commands, so it walked ~12x past the stream into zeroed heap.
+The loader then passed the buffer *capacity* (`cmdsCap / CMD_WORDS`), which is still wrong when a
+frame is smaller than the last one: the reused buffer keeps the previous frame's tail and the
+executor replays it. That is the phone Advisor drawer ghost — stale controls and text painted over
+a smaller tree. The emitted loader now passes the count `read_cmds` returned for this frame
+(`need / CMD_WORDS`), and `resize_smoke.mjs` shrinks across the fixture breakpoint to pin it; a
+consumer no longer needs to zero the tail of `read_cmds`.
+
+The other half is the Blood-side paint call: the scratch plane vectors only grow, and
+`Surface.copy_*` leaves the tail of a reused buffer untouched, so `paint_frame` must receive this
+frame's prefix (`plane.view_of()[0..header.n]`) rather than the whole vector. Otherwise the previous
+frame's quads and runs are painted again even when the command count is right; the fixture's wide
+breakpoint marker quad and the Settings action row are that tail. `fixtures/hello` slices all four
+planes, and `resize_smoke.mjs` asserts the marker fill is gone. Skaldsaga's `exports.blood` (v0.3.2
+passes the full vectors) needs the same prefix when it upgrades.
 
 ## Async host bridge (fetch)
 
@@ -231,6 +254,29 @@ uninvalidated mutation keeps the first draft, and a step after `invalidate()` pa
 
 `bridge_smoke.mjs` proves the whole loop and asserts the painted frame: after the stub fetch the
 text **runs** (not just app state) include `fetched body`.
+
+### Surface theme and field ink
+
+`Surface.open` mirrors upstream and opens the window with the dark palette. Runs whose style sets
+no `color` — including a field's typed value — take their ink from the window theme, so a host that
+only paints light field backgrounds gets light text on them. Call `Surface.set_theme(theme)` in the
+consumer's `open_surface` (before the first step) and after a theme switch; the next step rebuilds
+and the same field value takes the new ink, `ui.tokens.Theme.Light` / `.Dark`. The consumer still
+owns its token colors: `uiweb` only exposes the palette the toolkit uses for default ink and caret
+contrast, not a theme system. A Paper consumer sets its `field` token to a light color and calls
+`set_theme(.Light)`; the strip's background quad already follows `ui.Style.bg`, so only the ink
+needed the host palette.
+
+`fixtures/hello`'s `set_theme` export is the smoke hook (native `hello_tests.blood` asserts the
+`Theme` run goes from `244` to `24` red).
+
+### Field height is toolkit-owned
+
+`ui.FieldSpec.h` defaults to `Fixed { pt: 34.0 }`; that default lives in `pkg/ui`, not in this
+repo, so a 44 pt touch target is a consumer change: pass `ui.FieldSpec { h: .Fixed { pt: 44.0 } }`
+or keep the 34 pt strip inside a 44 pt labelled frame. `uiweb` does not wrap or enlarge fields, and
+the fixture stays at the default. For Skaldsaga this belongs in `skaldsaga.web.client`'s
+`field_block`, not here.
 
 ## Keyboard mapping: two fixed bugs
 
