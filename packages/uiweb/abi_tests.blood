@@ -147,6 +147,18 @@ test "decode_wakeup collapses the flag pair into one legal state" {
     }
 }
 
+test "the a11y action codes match the input event table" {
+    assert EV_A11Y_ACTION == 17u32
+    assert A11Y_ACT_PRESS == 1u32
+    assert A11Y_ACT_FOCUS == 2u32
+    assert A11Y_ACT_VOICE == 3u32
+    assert ui.engine.EV_A11Y_ACTION == EV_A11Y_ACTION
+    assert ui.engine.A11Y_ACT_PRESS == A11Y_ACT_PRESS
+    assert ui.engine.A11Y_ACT_FOCUS == A11Y_ACT_FOCUS
+    assert ui.engine.A11Y_ACT_VOICE == A11Y_ACT_VOICE
+    assert FLAG_MODAL == 64u32
+}
+
 test "pinned strides are the real ui record sizes" {
     assert std.mem.size_of<ui.engine.QuadInst>() == STRIDE_QUAD
     assert std.mem.size_of<ui.engine.TriInst>() == STRIDE_TRI

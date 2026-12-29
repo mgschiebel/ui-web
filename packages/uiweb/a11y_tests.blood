@@ -1,0 +1,122 @@
+/// Tests for the accessibility projection: wire role/flag values, the DOM role table, and the
+/// controls/names planes the generated mirror consumes.
+namespace uiweb
+
+@derive(Copy, Eq)
+enum A11yMsg { None }
+
+struct A11yApp { value: str }
+
+impl ui.App<A11yMsg> for A11yApp {
+    fn draw(s: A11yApp, mut v: ui.View<A11yMsg>) {
+        v.col("root", ui.Box {}, |mut v| {
+            v.button("go", "Go", A11yMsg.None)
+            v.field("name", "Name", s.value.clone(), ui.FieldSpec {}, { move _t => A11yMsg.None })
+        })
+    }
+    fn on(mut s: A11yApp, msg: A11yMsg, mut cmds: ui.Cmds<A11yMsg>) {
+        let _ = msg
+        let _ = s
+        let _ = cmds
+    }
+}
+
+test "the role table covers every wire role and falls back to a group" {
+    assert ROLE_COUNT == 14u64
+    // Wire discriminants stay pinned to `ui.engine.Role.raw`, not just to the docs.
+    assert ui.engine.Role.raw(ui.engine.Role.Group) == ROLE_GROUP
+    assert ui.engine.Role.raw(ui.engine.Role.Grid) == ROLE_GRID
+    assert ui.engine.Role.raw(ui.engine.Role.ScrollView) == ROLE_SCROLL_VIEW
+    assert ui.engine.Role.raw(ui.engine.Role.List) == ROLE_LIST
+    assert ui.engine.Role.raw(ui.engine.Role.ListItem) == ROLE_LIST_ITEM
+    assert ui.engine.Role.raw(ui.engine.Role.Heading) == ROLE_HEADING
+    assert ui.engine.Role.raw(ui.engine.Role.Label) == ROLE_LABEL
+    assert ui.engine.Role.raw(ui.engine.Role.Button) == ROLE_BUTTON
+    assert ui.engine.Role.raw(ui.engine.Role.TextField) == ROLE_TEXT_FIELD
+    assert ui.engine.Role.raw(ui.engine.Role.Switch) == ROLE_SWITCH
+    assert ui.engine.Role.raw(ui.engine.Role.Dialog) == ROLE_DIALOG
+    assert ui.engine.Role.raw(ui.engine.Role.Embed) == ROLE_EMBED
+    assert ui.engine.Role.raw(ui.engine.Role.RadioButton) == ROLE_RADIO_BUTTON
+    assert ui.engine.Role.raw(ui.engine.Role.Image) == ROLE_IMAGE
+    assert A11Y_CHECKED == ui.CHECKED
+    assert A11Y_EXPANDED == ui.EXPANDED
+    assert A11Y_SELECTED == ui.SELECTED
+    assert A11Y_DISABLED == ui.DISABLED
+    assert A11Y_SELECTABLE == ui.SELECTABLE
+    assert A11Y_READ_ONLY == ui.READ_ONLY
+    let seen = Vec.with_capacity<str>(0u64)
+    let i = 0u64
+    while i < ROLE_COUNT {
+        let spec = role_spec(i.to_u8())
+        assert spec.tag.len > 0u64
+        seen.push(spec.aria.clone())
+        i += 1u64
+    }
+    assert role_spec(ROLE_BUTTON).aria == "button"
+    assert role_spec(ROLE_TEXT_FIELD).tag == "input"
+    assert role_spec(ROLE_TEXT_FIELD).aria == ""
+    assert role_spec(ROLE_SWITCH).aria == "switch"
+    assert role_spec(ROLE_RADIO_BUTTON).aria == "radio"
+    assert role_spec(ROLE_IMAGE).aria == "img"
+    // A role from a newer toolkit must still produce an element.
+    assert role_spec(200u8).tag == "div"
+    assert role_spec(200u8).aria == "group"
+    let _ = seen
+}
+
+test "the controls plane carries the button and field roles, labels and boxes" {
+    let app = A11yApp { value: "" }
+    let surface = Surface.open<A11yMsg>(320.0, 200.0, false)
+    let h = surface.step(mut app, 1_000_000u64, 1u32, 0u32, 0i32, 0i32)
+    assert h.controls >= 2u32
+    assert h.name_bytes >= 5u32
+    let nodes = Vec.filled<ui.engine.A11yNode>(h.controls.to_u64(), zero_node())
+    assert surface.copy_controls(mut nodes) == h.controls
+    let names = Vec.filled<u8>(h.name_bytes.to_u64(), 0u8)
+    assert surface.copy_names(mut names) == h.name_bytes
+    let bytes = names.view_of()
+    let saw_button = false
+    let saw_field = false
+    for n in nodes.view_of() {
+        let label = text_at(bytes, n.label_at, n.label_len)
+        if n.role == ROLE_BUTTON && label == "Go" {
+            saw_button = true
+            // A mirror element needs a real box, or it would be invisible to a snapshot.
+            assert n.w > 0.0 && n.h > 0.0
+        }
+        if n.role == ROLE_TEXT_FIELD && label == "Name" {
+            saw_field = true
+            assert n.w > 0.0 && n.h > 0.0
+        }
+    }
+    assert saw_button
+    assert saw_field
+}
+
+priv fn text_at(bytes: [u8], at: u32, len: u32) -> str {
+    let from = at.to_u64()
+    let end = from + len.to_u64()
+    if len == 0u32 || end > bytes.len() { return "" }
+    std.text.from_utf8_lossy(bytes[from..end])
+}
+
+priv fn zero_node() -> ui.engine.A11yNode {
+    ui.engine.A11yNode {
+        id: 0u64
+        parent: 0u64
+        x: 0.0
+        y: 0.0
+        w: 0.0
+        h: 0.0
+        label_at: 0u32
+        label_len: 0u32
+        value_at: 0u32
+        value_len: 0u32
+        pos_in_set: 0u32
+        set_size: 0u32
+        role: 0u8
+        flags: 0u8
+        reserved: 0u16
+        pad: 0u32
+    }
+}

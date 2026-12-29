@@ -11,8 +11,6 @@ namespace uiweb
 priv const GEOM_EPS: f32 = 0.01
 priv const FOCUS_OUTSET: f32 = 3.5
 priv const FOCUS_BORDER: f32 = 1.5
-/// `ui.engine.Role.TextField` on the A11yNode wire.
-priv const ROLE_TEXT_FIELD: u8 = 8u8
 
 /// The rect of the control that owns focus, used to hide Blood's own caret/selection marks and the
 /// pointer-driven focus ring (which the browser draws natively instead).

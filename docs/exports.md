@@ -61,6 +61,7 @@ sketch in the earlier plans, and the copy costs the same walk `read_surface_text
 blood build fixtures/hello --target wasm32-unknown-unknown --emit cdylib -o /tmp/hello.wasm
 node fixtures/hello/smoke.mjs /tmp/hello.wasm
 node fixtures/hello/resize_smoke.mjs /tmp/hello.wasm
+node fixtures/hello/a11y_smoke.mjs /tmp/hello.wasm
 ```
 
 `fixtures/hello/smoke.mjs` is dev tooling, not shipped source (excluded in `purity.config.blood`).
@@ -138,6 +139,47 @@ only stores the paint size (Skaldsaga's v0.3.2 export does) needs the one-line
 `s.surface.resize(width, height)` when it upgrades.
 `fixtures/hello/resize_smoke.mjs` drives the real observer and asserts the breakpoint tree changes
 (wide rows disappear) without replaying the previous frame.
+
+## Accessibility mirror (controls → DOM)
+
+The wire already carries the toolkit's semantic tree: `controls` (plane 9) with role, flags, set
+position and box, and `names` (plane 10) with label/value bytes. The generated bootstrap projects
+that plane into a transparent DOM layer over the canvas, so Playwright snapshots and screen readers
+see real controls instead of an opaque canvas. The canvas remains the only painter and the mirror is
+pixel-identical (verified by comparing screenshots with the layer attached and removed).
+
+- `packages/uiweb/a11y.blood` pins the role wire values and maps each to an element tag + ARIA role
+  (`role_spec`); `bootstrap.blood` interpolates the same table into `ROLES`, so no role decision is
+  made in JavaScript. Text fields become a real `<input>` (implicit textbox) so the value is exposed;
+  every other role is a `div` with its ARIA role.
+- `start({ ..., a11y: false })` disables the layer; `a11yLabel` names the wrapper group. `start`
+  returns the mirror as `mirror` for tests.
+- `readA11y(e, handle, buf)` pulls the controls/names planes (reusing caller buffers) into
+  `{ id, parent, x, y, w, h, label, value, role, flags, posInSet, setSize }` objects.
+  `createA11yMirror(canvas, opts)` / `syncA11yMirror(mirror, nodes, modal)` maintain keyed elements:
+  one per node id, repositioned at `canvasRect + control rect`, removed when the node leaves.
+- The layer is `position: fixed` over the viewport, `pointer-events: none` itself, and its children
+  are transparent (no background, border, text ink, caret or outline), so the canvas frame is
+  unchanged. `aria-hidden` is set on the canvas while the layer exists and restored on `destroy()`.
+  The wrapper takes over the canvas's `tabindex` (and outlines itself off), so Tab lands on
+  `group "Application"` rather than an unnamed bitmap; `destroy()` restores the canvas attribute.
+- Children set `tabindex="-1"` (out of the Tab order; the canvas keeps its keyboard model) but are
+  exposed to assistive tech. Pointer and key events on mirror elements bubble to the same input
+  handlers as canvas events, with client coordinates translated to canvas points, so a click or
+  drag on a mirrored button/field follows the identical `EV_DOWN`/`EV_MOVE`/`EV_UP` path.
+  A synthesized activation (`click` with `detail === 0`, which is what screen readers and Playwright
+  dispatch) becomes `EV_A11Y_ACTION` with `A11Y_ACT_PRESS`; focus becomes `A11Y_ACT_FOCUS` with the
+  node id split across `a`/`b`.
+- ARIA state comes from the wire flags: checked → `aria-checked` (switch/radio), selected →
+  `aria-selected`, expanded → `aria-expanded` (set-only; the wire has no collapsed bit), disabled →
+  `aria-disabled`, readOnly → `aria-readonly`, pos/set → `aria-posinset`/`aria-setsize`, heading →
+  `aria-level=2`, and a visible modal dialog gets `aria-modal` from `FLAG_MODAL`.
+
+`fixtures/hello/a11y_smoke.mjs` (dev-only, excluded from purity) decodes the real wasm planes and
+asserts roles, names, boxes, flag attributes, focus/press actions, field value updates, and removal.
+Headlessly, a Playwright snapshot of the fixture lists `button "Arm"`, `Fetch`, `Save`, `W` and
+`textbox "Name"` inside `group "Application"`; clicking or typing through those refs drives the same
+wasm frames, and screenshots with the layer attached and removed are byte-identical.
 
 ## Headless-browser smoke (dev-only)
 
